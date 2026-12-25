@@ -343,6 +343,7 @@ describe("tavily search provider", () => {
     expect(readJsonBody(init)).toEqual({
       query: "typescript mcp",
       max_results: 1,
+      search_depth: "basic",
       include_domains: ["docs.example.com"],
       exclude_domains: ["ads.example.com"],
       time_range: "month",
@@ -412,7 +413,11 @@ describe("tavily search provider", () => {
       makeContext(edgeFetch, { TAVILY_API_KEY: secret }),
     );
     expect(edgeItems).toEqual([{ title: "", url: "https://example.com/min", snippet: "" }]);
-    expect(readJsonBody(edgeFetch.mock.calls[0]?.[1])).toEqual({ query: "edge", max_results: 1 });
+    expect(readJsonBody(edgeFetch.mock.calls[0]?.[1])).toEqual({
+      query: "edge",
+      max_results: 1,
+      search_depth: "basic",
+    });
   });
 });
 

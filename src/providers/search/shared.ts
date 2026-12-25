@@ -16,6 +16,59 @@ const FRESHNESS_DAYS: Readonly<Record<Freshness, number>> = {
   year: 365,
 };
 
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))?$/;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+export function isValidIsoDate(value: string): boolean {
+  const match = ISO_DATE_PATTERN.exec(value);
+  if (match === null) {
+    return false;
+  }
+  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+}
+
+export function isValidIsoDateOrDateTime(value: string): boolean {
+  if (isValidIsoDate(value)) {
+    return true;
+  }
+  const match = ISO_DATETIME_PATTERN.exec(value);
+  if (match === null) {
+    return false;
+  }
+  if (!isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]))) {
+    return false;
+  }
+  if (Number(match[4]) > 23 || Number(match[5]) > 59 || Number(match[6]) > 59) {
+    return false;
+  }
+  if (match[8] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+export function readNonEmptyString(
+  obj: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = obj[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function clampInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
     return min;

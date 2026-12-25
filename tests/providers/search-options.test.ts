@@ -1,0 +1,781 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../../src/core/config.js";
+import type { FetchLike, ProviderContext } from "../../src/core/types.js";
+import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
+import { createExaSearchProvider } from "../../src/providers/search/exa.js";
+import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
+import { createMcpServer, createSearchMesh } from "../../src/server.js";
+import { readJsonBody } from "./helpers.js";
+
+interface Harness {
+  client: Client;
+  close: () => Promise<void>;
+}
+
+const activeHarnesses: Harness[] = [];
+
+async function connectDefaultMcp(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+): Promise<Client> {
+  const mesh = createSearchMesh({
+    env,
+    fetch: fetchImpl,
+    now: () => Date.parse("2026-12-25T12:00:00.000Z"),
+  });
+  const server = createMcpServer(mesh);
+  const client = new Client({ name: "search-options-test", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  activeHarnesses.push({
+    client,
+    close: async () => {
+      await Promise.all([client.close(), server.close()]);
+    },
+  });
+  return client;
+}
+
+function makeContext(fetchImpl: FetchLike, env: NodeJS.ProcessEnv): ProviderContext {
+  return {
+    config: loadConfig(env),
+    fetch: fetchImpl,
+    signal: new AbortController().signal,
+    maxBytes: 1024 * 1024,
+    now: () => Date.parse("2026-12-25T12:00:00.000Z"),
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function parseToolJson<T>(result: unknown): { payload: T; isError: boolean } {
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    !("content" in result) ||
+    !Array.isArray(result.content)
+  ) {
+    throw new Error("Expected CallToolResult with content array");
+  }
+  const first: unknown = result.content[0];
+  if (
+    typeof first !== "object" ||
+    first === null ||
+    !("type" in first) ||
+    first.type !== "text" ||
+    !("text" in first) ||
+    typeof first.text !== "string"
+  ) {
+    throw new Error("Expected first content item to be text");
+  }
+  const isError = "isError" in result && result.isError === true;
+  return { payload: JSON.parse(first.text) as T, isError };
+}
+
+function isErrorResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "isError" in result &&
+    result.isError === true
+  );
+}
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    const harness = activeHarnesses.pop();
+    if (harness !== undefined) {
+      await harness.close();
+    }
+  }
+});
+
+describe("MCP tools/list and providers_status contracts", () => {
+  it("exposes exa, tavily, and deepseek schemas and matching capabilities", async () => {
+    const fetchMock = vi.fn<FetchLike>();
+    const client = await connectDefaultMcp(
+      {
+        EXA_API_KEY: "exa-k",
+        TAVILY_API_KEY: "tv-k",
+        DEEPSEEK_API_KEY: "ds-k",
+      },
+      fetchMock,
+    );
+
+    const { tools } = await client.listTools();
+    const webSearch = tools.find((tool) => tool.name === "web_search");
+    const props = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const providerOptionsSchema = props?.["provider_options"];
+    expect(providerOptionsSchema?.["type"]).toBe("object");
+    expect(providerOptionsSchema?.["additionalProperties"]).toBe(false);
+
+    const optionNamespaces = providerOptionsSchema?.["properties"] as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(Object.keys(optionNamespaces ?? {}).sort()).toEqual(["deepseek", "exa", "tavily"]);
+
+    const exaSchemaKeys = Object.keys(
+      (optionNamespaces?.["exa"]?.["properties"] as Record<string, unknown>) ?? {},
+    ).sort();
+    const tavilySchemaKeys = Object.keys(
+      (optionNamespaces?.["tavily"]?.["properties"] as Record<string, unknown>) ?? {},
+    ).sort();
+    const deepseekSchemaKeys = Object.keys(
+      (optionNamespaces?.["deepseek"]?.["properties"] as Record<string, unknown>) ?? {},
+    ).sort();
+
+    expect(exaSchemaKeys).toEqual([
+      "category",
+      "end_published_date",
+      "highlights",
+      "highlights_max_chars",
+      "max_age_hours",
+      "summary",
+      "text",
+      "type",
+    ]);
+    expect(tavilySchemaKeys).toEqual([
+      "auto_parameters",
+      "chunks_per_source",
+      "country",
+      "end_date",
+      "include_answer",
+      "include_favicon",
+      "include_image_descriptions",
+      "include_images",
+      "include_raw_content",
+      "search_depth",
+      "start_date",
+      "topic",
+    ]);
+    expect(deepseekSchemaKeys).toEqual(["localization", "need_content", "ori_question"]);
+
+    const startDateProp = (
+      optionNamespaces?.["tavily"]?.["properties"] as Record<string, Record<string, unknown>>
+    )?.["start_date"];
+    expect(startDateProp?.["pattern"]).toBe("^\\d{4}-\\d{2}-\\d{2}$");
+
+    const statusRes = parseToolJson<{
+      providers: Array<{ id: string; capabilities?: { options?: string[]; extras?: string[]; defaults?: string[] } }>;
+    }>(await client.callTool({ name: "providers_status", arguments: { kind: "search" } }));
+    expect(statusRes.isError).toBe(false);
+
+    const exaStatus = statusRes.payload.providers.find((p) => p.id === "exa");
+    const tavilyStatus = statusRes.payload.providers.find((p) => p.id === "tavily");
+    const deepseekStatus = statusRes.payload.providers.find((p) => p.id === "deepseek");
+
+    expect([...(exaStatus?.capabilities?.options ?? [])].sort()).toEqual(exaSchemaKeys);
+    expect(exaStatus?.capabilities?.extras).toEqual([
+      "request_id",
+      "search_time_ms",
+      "output",
+      "items",
+    ]);
+    expect(exaStatus?.capabilities?.defaults).toEqual(["highlights"]);
+
+    expect([...(tavilyStatus?.capabilities?.options ?? [])].sort()).toEqual(tavilySchemaKeys);
+    expect(tavilyStatus?.capabilities?.extras).toEqual([
+      "answer",
+      "response_time",
+      "follow_up_questions",
+      "images",
+      "items",
+    ]);
+    expect(tavilyStatus?.capabilities?.defaults).toEqual(["search_depth:basic"]);
+
+    expect([...(deepseekStatus?.capabilities?.options ?? [])].sort()).toEqual(deepseekSchemaKeys);
+    expect(deepseekStatus?.capabilities?.extras).toEqual(["items"]);
+    expect(deepseekStatus?.capabilities?.defaults).toEqual(["summary"]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("exa thick search adapter", () => {
+  it("uses balanced default profile (highlights only) and omits empty extras", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [{ title: "Exa Hit", url: "https://example.com/a", highlights: ["hi"] }],
+        }),
+      ),
+    );
+    const provider = createExaSearchProvider();
+    expect(typeof provider.searchWithExtras).toBe("function");
+
+    const batch = await provider.searchWithExtras!(
+      { query: "default exa", maxResults: 5 },
+      makeContext(fetchMock, { EXA_API_KEY: "exa-secret" }),
+    );
+    const body = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
+    expect(body).toEqual({
+      query: "default exa",
+      numResults: 5,
+      contents: { highlights: { maxCharacters: 400 } },
+    });
+    expect("summary" in (body["contents"] as Record<string, unknown>)).toBe(false);
+    expect("text" in (body["contents"] as Record<string, unknown>)).toBe(false);
+    expect(batch.extras).toEqual({
+      items: [{ url: "https://example.com/a", highlights: ["hi"] }],
+    });
+
+    const emptyFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [{ title: "Bare Hit", url: "https://example.com/bare", highlights: ["  "] }],
+        }),
+      ),
+    );
+    const bareBatch = await provider.searchWithExtras!(
+      { query: "bare", maxResults: 5 },
+      makeContext(emptyFetch, { EXA_API_KEY: "exa-secret" }),
+    );
+    expect(bareBatch.extras).toBeUndefined();
+  });
+
+  it("maps explicit options, omits contents when disabled, and rejects deprecated/unknown keys", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          requestId: "r".repeat(200),
+          searchTime: 123.4,
+          output: {
+            content: "S".repeat(2500),
+            secret_leak: "should-be-dropped",
+            grounding: [
+              {
+                field: "summary",
+                confidence: "high",
+                citations: [
+                  { url: "https://cite.example.com/1", title: "Cite 1" },
+                  { url: "javascript:alert(1)", title: "Bad Cite" },
+                ],
+              },
+              { field: "  " },
+              "not-an-object",
+            ],
+          },
+          results: [
+            {
+              title: "Deep Result",
+              url: "https://example.com/deep",
+              author: "Alice",
+              summary: "M".repeat(1200),
+              highlights: ["H".repeat(600), "   ", 123],
+              text: "T".repeat(2500),
+            },
+            {
+              title: "Text Gated Out",
+              url: "https://example.com/no-extra",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const provider = createExaSearchProvider();
+    const ctx = makeContext(fetchMock, { EXA_API_KEY: "exa-secret" });
+
+    // highlights: false without summary/text/max_age_hours omits contents entirely
+    await provider.searchWithExtras!(
+      {
+        query: "no contents",
+        maxResults: 3,
+        options: {
+          highlights: false,
+          highlights_max_chars: 1000,
+          type: "instant",
+          category: "github",
+          end_published_date: "2026-12-31",
+        },
+      },
+      ctx,
+    );
+    const omittedBody = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
+    expect(omittedBody).toEqual({
+      query: "no contents",
+      numResults: 3,
+      type: "instant",
+      category: "github",
+      endPublishedDate: "2026-12-31",
+    });
+    expect("contents" in omittedBody).toBe(false);
+
+    // Full options with text enabled
+    const deepBatch = await provider.searchWithExtras!(
+      {
+        query: "deep query",
+        maxResults: 5,
+        options: {
+          type: "deep",
+          category: "research paper",
+          highlights_max_chars: 800,
+          summary: true,
+          text: true,
+          max_age_hours: 24,
+          end_published_date: "2026-12-31T23:59:59+08:00",
+        },
+      },
+      ctx,
+    );
+    const deepBody = readJsonBody(fetchMock.mock.calls[1]?.[1]) as Record<string, unknown>;
+    expect(deepBody).toEqual({
+      query: "deep query",
+      numResults: 5,
+      type: "deep",
+      category: "research paper",
+      endPublishedDate: "2026-12-31T23:59:59+08:00",
+      contents: {
+        highlights: { maxCharacters: 800 },
+        summary: true,
+        text: true,
+        maxAgeHours: 24,
+      },
+    });
+
+    const extras = deepBatch.extras as Record<string, unknown>;
+    expect((extras["request_id"] as string).length).toBe(128);
+    expect(extras["search_time_ms"]).toBe(123.4);
+    const output = extras["output"] as Record<string, unknown>;
+    expect((output["content"] as string).length).toBe(2000);
+    expect("secret_leak" in output).toBe(false);
+    expect(output["grounding"]).toEqual([
+      {
+        field: "summary",
+        confidence: "high",
+        citations: [{ url: "https://cite.example.com/1", title: "Cite 1" }],
+      },
+    ]);
+    const extraItems = extras["items"] as Array<Record<string, unknown>>;
+    expect(extraItems).toHaveLength(1);
+    expect(extraItems[0]?.["url"]).toBe("https://example.com/deep");
+    expect(extraItems[0]?.["author"]).toBe("Alice");
+    expect((extraItems[0]?.["summary"] as string).length).toBe(1000);
+    expect(extraItems[0]?.["highlights"]).toHaveLength(1);
+    expect(((extraItems[0]?.["highlights"] as string[])[0] ?? "").length).toBe(500);
+    expect((extraItems[0]?.["text"] as string).length).toBe(2000);
+
+    // Text field is omitted from extras when options.text is not true
+    const noTextBatch = await provider.searchWithExtras!(
+      { query: "default no text", maxResults: 5 },
+      ctx,
+    );
+    const noTextItem = ((noTextBatch.extras as Record<string, unknown>)["items"] as Array<
+      Record<string, unknown>
+    >)[0]!;
+    expect("text" in noTextItem).toBe(false);
+
+    // Rejects deprecated livecrawl, subpages, unknown keys, and invalid dates
+    expect(provider.optionsSchema?.safeParse({ livecrawl: "always" }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ subpages: 2 }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ unknown_key: 1 }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ end_published_date: "2026-02-30" }).success).toBe(false);
+    expect(
+      provider.optionsSchema?.safeParse({ end_published_date: "2026-02-30T10:00:00Z" }).success,
+    ).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ end_published_date: "yesterday" }).success).toBe(false);
+    expect(
+      provider.optionsSchema?.safeParse({ end_published_date: "2026-12-31T25:00:00Z" }).success,
+    ).toBe(false);
+    expect(
+      provider.optionsSchema?.safeParse({ end_published_date: "2026-12-31T12:00:00+25:00" }).success,
+    ).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ highlights_max_chars: 50 }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ max_age_hours: -2 }).success).toBe(false);
+  });
+
+  it("drops empty exa output object and caps grounding entries and citations", async () => {
+    const emptyFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          output: { content: "   ", grounding: [null], extra: "ignored" },
+          results: [{ title: "Only", url: "https://example.com/only" }],
+        }),
+      ),
+    );
+    const emptyBatch = await createExaSearchProvider().searchWithExtras!(
+      { query: "empty output", maxResults: 5 },
+      makeContext(emptyFetch, { EXA_API_KEY: "k" }),
+    );
+    expect(emptyBatch.extras).toBeUndefined();
+
+    const cappedFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          output: {
+            grounding: Array.from({ length: 12 }, (_, i) => ({
+              field: `f${i}`,
+              citations: [
+                null,
+                ...Array.from({ length: 7 }, (_, j) => ({
+                  url: `https://cite.example.com/${i}/${j}`,
+                })),
+              ],
+            })),
+          },
+          results: [{ title: "Capped", url: "https://example.com/capped" }],
+        }),
+      ),
+    );
+    const cappedBatch = await createExaSearchProvider().searchWithExtras!(
+      { query: "capped output", maxResults: 5 },
+      makeContext(cappedFetch, { EXA_API_KEY: "k" }),
+    );
+    const grounding = (
+      (cappedBatch.extras?.["output"] as Record<string, unknown>)["grounding"] as Array<
+        Record<string, unknown>
+      >
+    );
+    expect(grounding).toHaveLength(10);
+    expect(grounding[0]?.["citations"] as unknown[]).toHaveLength(5);
+  });
+});
+
+describe("tavily thick search adapter", () => {
+  it("sends search_depth: basic by default and omits empty extras", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "Tavily Hit",
+              url: "https://example.com/t",
+              content: "snippet",
+              raw_content: "should not appear without option",
+              favicon: "https://example.com/favicon.ico",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const provider = createTavilySearchProvider();
+    expect(typeof provider.searchWithExtras).toBe("function");
+    const batch = await provider.searchWithExtras!(
+      { query: "default tavily", maxResults: 4, freshness: "week" },
+      makeContext(fetchMock, { TAVILY_API_KEY: "tv-secret" }),
+    );
+    expect(readJsonBody(fetchMock.mock.calls[0]?.[1])).toEqual({
+      query: "default tavily",
+      max_results: 4,
+      search_depth: "basic",
+      time_range: "week",
+    });
+    expect(batch.extras).toBeUndefined();
+  });
+
+  it("prioritizes explicit start_date/end_date over freshness, sanitizes images/favicons, and bounds extras", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          answer: "A".repeat(2500),
+          response_time: 1.75,
+          follow_up_questions: ["Q1", "   ", 42, ...Array.from({ length: 12 }, (_, i) => `Q${i + 2}`)],
+          images: [
+            "https://img.example.com/1.png",
+            "javascript:alert(1)",
+            { url: "https://img.example.com/2.png", description: "D".repeat(400) },
+            { url: "data:image/png;base64,abc", description: "bad" },
+            { url: "https://img.example.com/3.png" },
+            ...Array.from({ length: 12 }, (_, i) => `https://img.example.com/x${i}.png`),
+          ],
+          results: [
+            {
+              title: "T1",
+              url: "https://example.com/1",
+              content: "c1",
+              raw_content: "R".repeat(2500),
+              favicon: "https://example.com/fav.ico",
+            },
+            {
+              title: "T2",
+              url: "https://example.com/2",
+              content: "c2",
+              raw_content: "   ",
+              favicon: "javascript:void(0)",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const provider = createTavilySearchProvider();
+    const batch = await provider.searchWithExtras!(
+      {
+        query: "tavily rich",
+        maxResults: 5,
+        freshness: "month",
+        options: {
+          search_depth: "advanced",
+          topic: "news",
+          chunks_per_source: 3,
+          include_answer: "advanced",
+          include_raw_content: "markdown",
+          include_images: true,
+          include_image_descriptions: true,
+          include_favicon: true,
+          start_date: "2026-01-01",
+          end_date: "2026-12-01",
+          country: "united states",
+          auto_parameters: true,
+        },
+      },
+      makeContext(fetchMock, { TAVILY_API_KEY: "tv-secret" }),
+    );
+
+    const body = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
+    expect(body).toEqual({
+      query: "tavily rich",
+      max_results: 5,
+      search_depth: "advanced",
+      topic: "news",
+      chunks_per_source: 3,
+      include_answer: "advanced",
+      include_raw_content: "markdown",
+      include_images: true,
+      include_image_descriptions: true,
+      include_favicon: true,
+      start_date: "2026-01-01",
+      end_date: "2026-12-01",
+      country: "united states",
+      auto_parameters: true,
+    });
+    expect("time_range" in body).toBe(false);
+
+    const extras = batch.extras as Record<string, unknown>;
+    expect((extras["answer"] as string).length).toBe(2000);
+    expect(extras["response_time"]).toBe(1.75);
+    expect((extras["follow_up_questions"] as string[]).length).toBe(10);
+    const images = extras["images"] as Array<string | Record<string, unknown>>;
+    expect(images).toHaveLength(10);
+    expect(images[0]).toBe("https://img.example.com/1.png");
+    expect((images[1] as Record<string, unknown>)["url"]).toBe("https://img.example.com/2.png");
+    expect(((images[1] as Record<string, unknown>)["description"] as string).length).toBe(300);
+    expect(images[2]).toEqual({ url: "https://img.example.com/3.png" });
+    expect(extras["items"]).toEqual([
+      {
+        url: "https://example.com/1",
+        raw_content: `${"R".repeat(1997)}...`,
+        favicon: "https://example.com/fav.ico",
+      },
+    ]);
+
+    expect(provider.optionsSchema?.safeParse({ start_date: "2026-02-30" }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ end_date: "2026-13-01" }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ unknown_flag: true }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ chunks_per_source: 6 }).success).toBe(false);
+
+    // Drops invalid-only images/follow_up_questions and honors single end_date over freshness
+    const sparseFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          follow_up_questions: ["   ", null],
+          images: [42, "javascript:alert(1)"],
+          results: [{ title: "T", url: "https://example.com/only", content: "c" }],
+        }),
+      ),
+    );
+    const sparseBatch = await provider.searchWithExtras!(
+      { query: "sparse", maxResults: 2, freshness: "day", options: { end_date: "2026-12-20" } },
+      makeContext(sparseFetch, { TAVILY_API_KEY: "tv-secret" }),
+    );
+    const sparseBody = readJsonBody(sparseFetch.mock.calls[0]?.[1]) as Record<string, unknown>;
+    expect(sparseBody).toEqual({
+      query: "sparse",
+      max_results: 2,
+      search_depth: "basic",
+      end_date: "2026-12-20",
+    });
+    expect("time_range" in sparseBody).toBe(false);
+    expect(sparseBatch.extras).toBeUndefined();
+  });
+});
+
+describe("deepseek thick search adapter", () => {
+  it("omits need_content by default, extracts summary/rerank_score, and gates content", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "DS Hit",
+              url: "https://ds.example.com/1",
+              snippet: "short snippet",
+              summary: "S".repeat(1200),
+              rerank_score: 0.94,
+              content: "C".repeat(2500),
+            },
+            {
+              title: "DS Bare",
+              url: "https://ds.example.com/2",
+              snippet: "plain",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const provider = createDeepseekSearchProvider();
+    expect(typeof provider.searchWithExtras).toBe("function");
+    const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: "ds-secret" });
+
+    const defaultBatch = await provider.searchWithExtras!(
+      { query: "default ds", maxResults: 5 },
+      ctx,
+    );
+    expect(readJsonBody(fetchMock.mock.calls[0]?.[1])).toEqual({
+      query: "default ds",
+      count: 5,
+    });
+    expect(defaultBatch.extras).toEqual({
+      items: [
+        {
+          url: "https://ds.example.com/1",
+          rerank_score: 0.94,
+          summary: `${"S".repeat(997)}...`,
+        },
+      ],
+    });
+
+    const contentBatch = await provider.searchWithExtras!(
+      {
+        query: "rich ds",
+        maxResults: 5,
+        options: {
+          ori_question: "What is MCP?",
+          localization: "zh-CN",
+          need_content: true,
+        },
+      },
+      ctx,
+    );
+    expect(readJsonBody(fetchMock.mock.calls[1]?.[1])).toEqual({
+      query: "rich ds",
+      count: 5,
+      ori_question: "What is MCP?",
+      localization: "zh-CN",
+      need_content: true,
+    });
+    expect(contentBatch.extras).toEqual({
+      items: [
+        {
+          url: "https://ds.example.com/1",
+          rerank_score: 0.94,
+          summary: `${"S".repeat(997)}...`,
+          content: `${"C".repeat(1997)}...`,
+        },
+      ],
+    });
+
+    expect(provider.optionsSchema?.safeParse({ unknown_opt: true }).success).toBe(false);
+    expect(provider.optionsSchema?.safeParse({ ori_question: "   " }).success).toBe(false);
+  });
+});
+
+describe("MCP end-to-end routing, redaction, and guardrails", () => {
+  it("promotes tavily ahead of exa on implicit provider_options and redacts secrets in provider_extras", async () => {
+    const tavilySecret = "tvly-super-secret-value";
+    const exaSecret = "exa-super-secret-value";
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          answer: `Answer leaked ${tavilySecret} and ${exaSecret}`,
+          results: [
+            {
+              title: "Tavily Promoted",
+              url: "https://tavily.example.com/doc",
+              content: "from tavily",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const client = await connectDefaultMcp(
+      {
+        EXA_API_KEY: exaSecret,
+        TAVILY_API_KEY: tavilySecret,
+        DEEPSEEK_API_KEY: "ds-secret",
+      },
+      fetchMock,
+    );
+
+    const res = parseToolJson<{
+      used_providers: string[];
+      provider_extras?: Record<string, Record<string, unknown>>;
+    }>(
+      await client.callTool({
+        name: "web_search",
+        arguments: {
+          query: "prioritize tavily",
+          provider_options: { tavily: { include_answer: true } },
+        },
+      }),
+    );
+
+    expect(res.isError).toBe(false);
+    expect(res.payload.used_providers).toEqual(["tavily"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const rawAnswer = res.payload.provider_extras?.["tavily"]?.["answer"];
+    expect(typeof rawAnswer).toBe("string");
+    const answer = typeof rawAnswer === "string" ? rawAnswer : "";
+    expect(answer).not.toContain(tavilySecret);
+    expect(answer).not.toContain(exaSecret);
+    expect(answer).toContain("[REDACTED]");
+
+    // Unknown or deprecated Exa options fail validation over MCP
+    const deprecated = await client.callTool({
+      name: "web_search",
+      arguments: {
+        query: "bad exa",
+        provider_options: { exa: { livecrawl: "always" } },
+      },
+    });
+    expect(isErrorResult(deprecated)).toBe(true);
+
+    const subpages = await client.callTool({
+      name: "web_search",
+      arguments: {
+        query: "bad exa subpages",
+        provider_options: { exa: { subpages: 3 } },
+      },
+    });
+    expect(isErrorResult(subpages)).toBe(true);
+  });
+
+  it("skips deepseek with skipped_paid when mode is free even if explicitly requested", async () => {
+    const fetchMock = vi.fn<FetchLike>();
+    const client = await connectDefaultMcp(
+      { DEEPSEEK_API_KEY: "ds-secret" },
+      fetchMock,
+    );
+
+    const res = parseToolJson<{
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+    }>(
+      await client.callTool({
+        name: "web_search",
+        arguments: {
+          query: "free only",
+          mode: "free",
+          providers: ["deepseek"],
+          provider_options: { deepseek: { need_content: true } },
+        },
+      }),
+    );
+
+    expect(res.isError).toBe(true);
+    expect(res.payload.used_providers).toEqual([]);
+    expect(res.payload.degraded).toEqual([{ provider: "deepseek", reason: "skipped_paid" }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
