@@ -152,7 +152,95 @@ describe("MCP Server", () => {
       circuit_state: "closed",
       rate_limit_qps: 5,
       priority: 1,
+      capabilities: {
+        options: [
+          "type",
+          "category",
+          "highlights",
+          "highlights_max_chars",
+          "summary",
+          "text",
+          "max_age_hours",
+          "end_published_date",
+        ],
+        extras: ["request_id", "search_time_ms", "output", "items"],
+        defaults: ["highlights"],
+      },
     });
+
+    const byKey = (kind: string, id: string) =>
+      all.payload.providers.find((item) => item["kind"] === kind && item["id"] === id);
+
+    expect(byKey("search", "tavily")?.["capabilities"]).toEqual({
+      options: [
+        "search_depth",
+        "topic",
+        "chunks_per_source",
+        "include_answer",
+        "include_raw_content",
+        "include_images",
+        "include_image_descriptions",
+        "include_favicon",
+        "start_date",
+        "end_date",
+        "country",
+        "auto_parameters",
+      ],
+      extras: ["answer", "response_time", "follow_up_questions", "images", "items"],
+      defaults: ["search_depth:basic"],
+    });
+    expect(byKey("search", "deepseek")?.["capabilities"]).toEqual({
+      options: ["ori_question", "localization", "need_content"],
+      extras: ["items"],
+      defaults: ["summary"],
+    });
+    expect(byKey("fetch", "firecrawl")?.["capabilities"]).toEqual({
+      options: [
+        "formats",
+        "only_main_content",
+        "include_tags",
+        "exclude_tags",
+        "wait_for",
+        "max_age",
+        "mobile",
+        "proxy",
+        "location",
+        "remove_base64_images",
+        "block_ads",
+      ],
+      extras: ["metadata", "html", "raw_html", "links", "summary"],
+      defaults: ["formats:markdown", "metadata"],
+    });
+    expect(byKey("fetch", "jina")?.["capabilities"]).toEqual({
+      options: [
+        "return_format",
+        "engine",
+        "target_selector",
+        "remove_selector",
+        "wait_for_selector",
+        "with_links_summary",
+        "with_images_summary",
+        "with_generated_alt",
+        "retain_images",
+        "cache_tolerance",
+        "no_cache",
+        "timeout",
+      ],
+      extras: ["description", "published_time", "usage", "html"],
+      defaults: ["metadata"],
+    });
+
+    for (const [kind, id] of [
+      ["search", "brave"],
+      ["search", "searxng"],
+      ["search", "duckduckgo"],
+      ["fetch", "deepseek"],
+      ["fetch", "readability"],
+    ] as const) {
+      const entry = byKey(kind, id);
+      expect(entry).toBeDefined();
+      expect("capabilities" in entry!).toBe(false);
+    }
 
     const searchOnly = parseJsonResult<StatusPayload>(
       await client.callTool({ name: "providers_status", arguments: { kind: "search" } }),
@@ -210,6 +298,7 @@ describe("MCP Server", () => {
       used_providers: string[];
       degraded: Array<{ provider: string; reason: string; detail?: string }>;
       cache_hit: boolean;
+      provider_extras?: Record<string, unknown>;
     }
 
     const first = parseJsonResult<SearchPayload>(
@@ -233,6 +322,16 @@ describe("MCP Server", () => {
       used_providers: ["exa"],
       degraded: [],
       cache_hit: false,
+      provider_extras: {
+        exa: {
+          items: [
+            {
+              url: "https://example.com/docs",
+              highlights: ["Unified search and fetch."],
+            },
+          ],
+        },
+      },
     });
     expect(fetchStub).toHaveBeenCalledTimes(1);
 

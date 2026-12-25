@@ -50,6 +50,50 @@
 }
 ```
 
+## 渠道限定与命名空间扩展
+
+`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、脱敏与体积截断（单源上限 `16384` bytes）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
+
+- 未传 `providers` 但指定 `provider_options.<id>` 时，对应渠道自动提到本次尝试队首，其余默认源继续作为 fallback。
+- `mode: "free"` 成本护栏优先级高于 `providers` 与 `provider_options`，按量计费源仍按 `skipped_paid` 跳过。
+- 默认采用平衡档：开启高信噪比特色输出，默认关闭高费用或高噪音载荷。
+
+```json
+{
+  "query": "Model Context Protocol specification",
+  "providers": ["tavily"],
+  "provider_options": {
+    "tavily": {
+      "search_depth": "basic",
+      "topic": "general",
+      "include_answer": "basic"
+    }
+  }
+}
+```
+
+```json
+{
+  "url": "https://example.com",
+  "provider_options": {
+    "firecrawl": {
+      "only_main_content": true,
+      "formats": ["markdown", "links"]
+    }
+  }
+}
+```
+
+| 能力 / Provider | 默认平衡档 | 支持的 `provider_options.<id>` | 返回的 `provider_extras.<id>` |
+| --- | --- | --- | --- |
+| Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date` | `request_id`、`search_time_ms`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
+| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（按需 `raw_content`、`favicon`） |
+| Search · `deepseek` | `summary` | `ori_question`、`localization`、`need_content` | `items`（`rerank_score`、`summary`，按需 `content`） |
+| Fetch · `firecrawl` | `formats:markdown`、`metadata` | `formats`、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`、`max_age`、`mobile`、`proxy`、`location`、`remove_base64_images`、`block_ads` | `metadata`；按请求 `formats` 返回 `html`、`raw_html`、`links`、`summary` |
+| Fetch · `jina` | `metadata` | `return_format`、`engine`、`target_selector`、`remove_selector`、`wait_for_selector`、`with_links_summary`、`with_images_summary`、`with_generated_alt`、`retain_images`、`cache_tolerance`、`no_cache`、`timeout` | `description`、`published_time`、`usage`；仅在 `return_format: "html"` 时返回 `html` |
+
+`brave`、`searxng`、`duckduckgo`、`readability` 与 `deepseek` Fetch 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
+
 ## 默认优先级与环境变量
 
 默认顺序、成本分层与全部环境变量定义以 [docs/architecture.md](docs/architecture.md) 为单点事实来源：

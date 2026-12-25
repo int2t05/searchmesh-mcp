@@ -24,9 +24,30 @@ flowchart LR
 
 | 工具 | 主要输入 | 输出要点 |
 | --- | --- | --- |
-| `web_search` | `query`、`max_results`（默认 5，上限 20）、`mode`（`fallback` \| `fuse` \| `free`，默认 `fallback`）、`freshness`（`day` \| `week` \| `month` \| `year`，可选）、`include_domains`、`exclude_domains` | `results[]`（`title`、`url`、`snippet`、`provider`、`score`、`published_at`）、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`）、`cache_hit` |
-| `web_fetch` | `url`、`format`（`markdown` \| `text`，默认 `markdown`）、`max_chars`（默认 20000，范围 `100–200000`）、`mode`（`fallback` \| `free`，默认 `fallback`） | `url`、`final_url`、`title`、`content`、`truncated`、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`；入口 SSRF 拦截时 `provider` 为 `"ssrf_guard"`）、`cache_hit` |
-| `providers_status` | 无（或可选 `kind: "search" \| "fetch"`） | 各 **Provider** 的 `id`、`kind`、`cost_tier`、`configured`、`available`、`circuit_state`、`rate_limit_qps`、`priority` |
+| `web_search` | `query`、`max_results`（默认 5，上限 20）、`mode`（`fallback` \| `fuse` \| `free`，默认 `fallback`）、`freshness`（`day` \| `week` \| `month` \| `year`，可选）、`include_domains`、`exclude_domains`、`providers`（可选，单次限定与排序）、`provider_options`（可选，按 **Provider** ID 分命名空间的强类型选项） | `results[]`（`title`、`url`、`snippet`、`provider`、`score`、`published_at`）、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`）、`cache_hit`、`provider_extras`（可选，有内容时返回） |
+| `web_fetch` | `url`、`format`（`markdown` \| `text`，默认 `markdown`）、`max_chars`（默认 20000，范围 `100–200000`）、`mode`（`fallback` \| `free`，默认 `fallback`）、`providers`（可选，单次限定与排序）、`provider_options`（可选，按 **Provider** ID 分命名空间的强类型选项） | `url`、`final_url`、`title`、`content`、`truncated`、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`；入口 SSRF 拦截时 `provider` 为 `"ssrf_guard"`）、`cache_hit`、`provider_extras`（可选，有内容时返回） |
+| `providers_status` | 无（或可选 `kind: "search" \| "fetch"`） | 各 **Provider** 的 `id`、`kind`、`cost_tier`、`configured`、`available`、`circuit_state`、`rate_limit_qps`、`priority`、`capabilities`（可选，`{ options?, extras?, defaults? }`，仅声明扩展能力的源返回） |
+
+## 命名空间扩展契约与默认平衡档
+
+依据 [ADR 0004](adr/0004-provider-options-and-extras-namespace.md)，特定引擎的特色输入与输出统一收敛在 `provider_options` 与 **Provider Extras**（`provider_extras`）命名空间内：
+
+- **渠道限定与隐式置顶**：显式传入 `providers` 时先做 trim / 小写 / 去重，未知 ID 直接校验失败，仅按该顺序执行；未传 `providers` 但传入 `provider_options.<id>` 时，按声明顺序将对应 **Provider** 提到队首，其余默认源继续作为 fallback。
+- **成本护栏优先**：`mode: "free"` 优先级高于 `providers` 与 `provider_options`，`pay_per_use` 源仍以 `skipped_paid` 跳过。
+- **强类型校验与防污染**：`provider_options` 为 strict 对象，拒绝未知 **Provider** ID、未声明 `optionsSchema` 的源、未知嵌套键以及 `__proto__` / `constructor` / `prototype`。
+- **缓存隔离**：搜索与抓取缓存键同时纳入归一化后的 `providers`（区分省略与显式传入）和递归键排序、剔除 `undefined` 的规范化 `provider_options`，保证默认调用与带选项调用互不串缓存，仅键序不同的等价选项复用缓存。
+- **脱敏与体积上限**：`provider_extras` 经各适配器白名单窄化后，在核心层统一按先脱敏再截断（单字符串上限 `4000` 字符）与单 **Provider** UTF-8 JSON 字节上限（`16384` bytes）收敛；触发截断时附加 `extras_truncated: true`（依次缩减最长字符串、最长数组、最大顶层键）；无有效内容时省略 `provider_extras` 字段。
+- **默认平衡档**：默认开启高信噪比、低成本的特色输出（如 Exa `highlights`、Tavily `search_depth: "basic"`、DeepSeek Search 内置 `summary`、Firecrawl 与 Jina 元数据），关闭高成本或高噪音载荷（如 `summary`/`text`、`advanced`、`raw_content`、`need_content`、`html`/`rawHtml`）。
+
+| 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
+| --- | --- | --- | --- |
+| Search · `exa` | `highlights`（`maxCharacters: 400`） | `type`、`category`、`highlights`、`highlights_max_chars`（`100–2000`）、`summary`、`text`、`max_age_hours`（`-1–8760`）、`end_published_date` | `request_id`、`search_time_ms`、`output`（`content`、`grounding`）、`items`（`url`、`author`、`summary`、`highlights`；`text` 仅在 `text: true` 时返回） |
+| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`（`1–5`）、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`（显式日期优先于 `freshness`）、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（`url`；`raw_content` 仅在启用 `include_raw_content` 时返回，`favicon` 仅在 `include_favicon: true` 时返回） |
+| Search · `deepseek` | `summary`（不默认请求正文） | `ori_question`、`localization`、`need_content` | `items`（`url`、`rerank_score`、`summary`；`content` 仅在 `need_content: true` 时返回） |
+| Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`（`markdown` / `html` / `rawHtml` / `links` / `summary`）、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`（`0–30000`）、`max_age`、`mobile`、`proxy`（`basic` / `enhanced` / `auto`）、`location`（`country`、`languages`）、`remove_base64_images`、`block_ads` | `metadata`（`title`、`description`、`language`、`source_url`、`status_code`、`og_title`、`og_description`、`error`）；`html`、`raw_html`、`links`、`summary` 仅在 `formats` 显式请求时返回 |
+| Fetch · `jina` | `metadata` | `return_format`（`markdown` / `text` / `html`）、`engine`（`direct` / `browser` / `cf-browser-rendering` / `readerlm-v2`）、`target_selector`、`remove_selector`、`wait_for_selector`（均拒 CR/LF/NUL）、`with_links_summary`（`boolean \| "all"`）、`with_images_summary`、`with_generated_alt`、`retain_images`（`all` / `none` / `alt`）、`cache_tolerance`（`0–86400`）、`no_cache`、`timeout`（`1–180`） | `description`、`published_time`、`usage`（`tokens`）；`html` 仅在 `return_format: "html"` 时返回 |
+
+`brave`、`searxng`、`duckduckgo`、`readability` 以及 `deepseek` Fetch（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
 
 ## 模块与窄接口（Seam）
 
