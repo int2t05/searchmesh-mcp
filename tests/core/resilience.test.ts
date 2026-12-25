@@ -17,6 +17,14 @@ describe("LruTtlCache", () => {
     expect(cache.get("b", 30)).toBeUndefined();
     expect(cache.get("a", 30)).toBe("1");
     expect(cache.get("c", 30)).toBe("3");
+
+    // 覆盖已有 key 应更新值并刷新 LRU 顺序，不误淘汰另一条较新条目。
+    cache.set("a", "1-updated", 40);
+    expect(cache.size).toBe(2);
+    cache.set("d", "4", 50);
+    expect(cache.get("c", 60)).toBeUndefined();
+    expect(cache.get("a", 60)).toBe("1-updated");
+    expect(cache.get("d", 60)).toBe("4");
   });
 
   it("过期条目在读取时立即剔除", () => {

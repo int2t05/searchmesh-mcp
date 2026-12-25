@@ -94,6 +94,13 @@ describe("response limit readers", () => {
     const okResponse = new Response("hello");
     expect(await readResponseTextWithLimit(okResponse, 10)).toBe("hello");
 
+    const nullBodyOk = {
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: () => Promise.resolve(new TextEncoder().encode("1234").buffer),
+    } as Response;
+    expect(await readResponseTextWithLimit(nullBodyOk, 5)).toBe("1234");
+
     const fakeResponse = {
       headers: new Headers(),
       body: null,
@@ -153,6 +160,12 @@ describe("assertHttpOk", () => {
       reason: "http_error",
       statusCode: 503,
     });
+
+    await expect(
+      assertHttpOk(new Response("", { status: 502, statusText: "" }), "jina", []),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof ProviderError && err.message === "jina returned HTTP 502",
+    );
   });
 });
 

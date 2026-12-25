@@ -168,12 +168,44 @@ describe("FirecrawlFetchProvider", () => {
         createContext(
           () =>
             Promise.resolve(
+              new Response(JSON.stringify({ success: true, data: "not-an-object" }), { status: 200 }),
+            ),
+          ctxBase,
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com", format: "markdown", maxChars: 1000 },
+        createContext(
+          () =>
+            Promise.resolve(
               new Response(JSON.stringify({ success: true, data: {} }), { status: 200 }),
             ),
           ctxBase,
         ),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    const fallbackMeta = await provider.fetch(
+      { url: "https://example.com/fallback-meta", format: "markdown", maxChars: 1000 },
+      createContext(
+        () =>
+          Promise.resolve(
+            new Response(JSON.stringify({ success: true, data: { markdown: "Plain body" } }), {
+              status: 200,
+            }),
+          ),
+        ctxBase,
+      ),
+    );
+    expect(fallbackMeta).toEqual({
+      url: "https://example.com/fallback-meta",
+      finalUrl: "https://example.com/fallback-meta",
+      title: "",
+      content: "Plain body",
+    });
 
     try {
       await provider.fetch(
@@ -269,6 +301,20 @@ describe("JinaFetchProvider", () => {
     await expect(
       provider.fetch(
         { url: "https://example.com/orig", format: "markdown", maxChars: 1000 },
+        createContext(() => Promise.resolve(new Response(JSON.stringify([])))),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com/orig", format: "markdown", maxChars: 1000 },
+        createContext(() => Promise.resolve(new Response(JSON.stringify({ data: {} })))),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com/orig", format: "markdown", maxChars: 1000 },
         createContext(() => Promise.resolve(new Response(JSON.stringify({ code: 500 })))),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
@@ -340,6 +386,29 @@ describe("DeepSeekFetchProvider", () => {
       title: "DeepSeek Page",
       content: "Heading\n\nSome important text.",
     });
+
+    const markdownKeep = await provider.fetch(
+      { url: "https://example.com/ds-md", format: "markdown", maxChars: 1000 },
+      createContext(
+        () => Promise.resolve(new Response(JSON.stringify({ content: "# Keep MD" }))),
+        { deepseekApiKey: secret },
+      ),
+    );
+    expect(markdownKeep).toEqual({
+      url: "https://example.com/ds-md",
+      finalUrl: "https://example.com/ds-md",
+      title: "",
+      content: "# Keep MD",
+    });
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com/ds", format: "markdown", maxChars: 1000 },
+        createContext(() => Promise.resolve(new Response(JSON.stringify("bad-root"))), {
+          deepseekApiKey: secret,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
 
     await expect(
       provider.fetch(
@@ -446,6 +515,30 @@ describe("ReadabilityFetchProvider", () => {
     );
     expect(mdPlain.content).toBe("Title\n\nSome markdown.");
 
+    const plainText = await provider.fetch(
+      { url: "https://example.com/note.txt", format: "text", maxChars: 1000 },
+      createContext(() =>
+        Promise.resolve(
+          new Response("Line one\n\n\nLine two", {
+            headers: { "content-type": "text/plain" },
+          }),
+        ),
+      ),
+    );
+    expect(plainText.content).toBe("Line one\n\nLine two");
+
+    const mdKept = await provider.fetch(
+      { url: "https://example.com/raw.md", format: "markdown", maxChars: 1000 },
+      createContext(() =>
+        Promise.resolve(
+          new Response("# Raw\n\n**Bold**", {
+            headers: { "content-type": "text/markdown" },
+          }),
+        ),
+      ),
+    );
+    expect(mdKept.content).toBe("# Raw\n\n**Bold**");
+
     const jsonDoc = await provider.fetch(
       { url: "https://example.com/data.json", format: "markdown", maxChars: 1000 },
       createContext(() =>
@@ -457,6 +550,36 @@ describe("ReadabilityFetchProvider", () => {
       ),
     );
     expect(jsonDoc.content).toBe('{"ok": true}');
+
+    // Readability 对仅含空容器和脚本/样式节点的 HTML 返回 null，需验证 body 回退并剔除噪声标签。
+    const noArticleHtml =
+      "<html><head><title>Fallback</title></head><body><script>var s=1;</script><style>p{}</style><noscript>nojs</noscript><div></div></body></html>";
+    const fallbackText = await provider.fetch(
+      { url: "https://example.com/no-article", format: "text", maxChars: 1000 },
+      createContext(() =>
+        Promise.resolve(new Response(noArticleHtml, { headers: { "content-type": "text/html" } })),
+      ),
+    );
+    expect(fallbackText.title).toBe("Fallback");
+    expect(fallbackText.content).toBe("");
+
+    const fallbackMd = await provider.fetch(
+      { url: "https://example.com/no-article", format: "markdown", maxChars: 1000 },
+      createContext(() =>
+        Promise.resolve(new Response(noArticleHtml, { headers: { "content-type": "text/html" } })),
+      ),
+    );
+    expect(fallbackMd.title).toBe("Fallback");
+    expect(fallbackMd.content).toBe("");
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com/empty", format: "markdown", maxChars: 1000 },
+        createContext(() =>
+          Promise.resolve(new Response("", { headers: { "content-type": "text/html" } })),
+        ),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
 
     const tinyHtml = await provider.fetch(
       { url: "https://example.com/tiny", format: "text", maxChars: 1000 },
@@ -512,6 +635,23 @@ describe("ReadabilityFetchProvider", () => {
     await expect(
       provider.fetch(
         { url: "http://private.example/secret", format: "markdown", maxChars: 1000 },
+        createContext(shouldNotCall),
+      ),
+    ).rejects.toMatchObject({ reason: "blocked_url" });
+    expect(shouldNotCall).not.toHaveBeenCalled();
+
+    await expect(
+      provider.fetch(
+        { url: "https://example.com/no-ct", format: "markdown", maxChars: 1000 },
+        createContext(() => Promise.resolve(new Response(new Uint8Array([0x01, 0x02])))),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    // 默认构造（不注入 lookup）在 IP 字面量上同样执行 SSRF 拦截且不发起 DNS 请求。
+    const defaultProvider = new ReadabilityFetchProvider();
+    await expect(
+      defaultProvider.fetch(
+        { url: "http://127.0.0.1/local", format: "markdown", maxChars: 1000 },
         createContext(shouldNotCall),
       ),
     ).rejects.toMatchObject({ reason: "blocked_url" });

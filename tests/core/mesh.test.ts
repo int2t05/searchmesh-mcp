@@ -864,4 +864,197 @@ describe("SearchMesh", () => {
     const out = mesh.redactText(`raw=sk-a/b+c enc=${encodeURIComponent("sk-a/b+c")}`);
     expect(out).toBe("raw=[REDACTED] enc=[REDACTED]");
   });
+
+  it("透传 freshness/excludeDomains，且 maxResults<=0 在 fallback 与 fuse 下均不缓存空结果", async () => {
+    const received: ProviderSearchInput[] = [];
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "exa",
+        handler: (input) => {
+          received.push(input);
+          return Promise.resolve([{ title: "Doc", url: "https://example.com/1", snippet: "ok" }]);
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["exa"], fuseMaxProviders: 1 }),
+      registry,
+    });
+
+    const fallbackZero = await mesh.search({
+      query: "zero",
+      maxResults: 0,
+      mode: "fallback",
+      freshness: "week",
+      excludeDomains: ["spam.example.com"],
+    });
+    expect(fallbackZero.usedProviders).toEqual([]);
+    expect(fallbackZero.degraded).toEqual([{ provider: "exa", reason: "empty_results" }]);
+    expect(received[0]).toEqual({
+      query: "zero",
+      maxResults: 0,
+      freshness: "week",
+      excludeDomains: ["spam.example.com"],
+    });
+
+    const fuseZero = await mesh.search({ query: "zero-fuse", maxResults: 0, mode: "fuse" });
+    expect(fuseZero.usedProviders).toEqual([]);
+    expect(fuseZero.results).toEqual([]);
+    expect(received).toHaveLength(2);
+  });
+
+  it("fuse 跳过未配置或免费模式下的付费源，且中途取消会等待剩余在途任务收敛", async () => {
+    const pendingSecond = createDeferred<ProviderSearchItem[]>();
+    let firstStarted = false;
+    let secondStarted = false;
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "unconfigured",
+        configured: false,
+        handler: () => Promise.resolve([]),
+      }),
+    );
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "first",
+        handler: (_input, ctx) => {
+          firstStarted = true;
+          return new Promise<ProviderSearchItem[]>((_resolve, reject) => {
+            ctx.signal.addEventListener("abort", () => {
+              reject(toError(ctx.signal.reason));
+            });
+          });
+        },
+      }),
+    );
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "second",
+        handler: () => {
+          secondStarted = true;
+          return pendingSecond.promise;
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["unconfigured", "first", "second"],
+        fuseMaxProviders: 2,
+        requestTimeoutMs: 5_000,
+      }),
+      registry,
+    });
+
+    const controller = new AbortController();
+    const pending = mesh.search({ query: "abort-fuse", maxResults: 5, mode: "fuse" }, controller.signal);
+    await vi.waitFor(() => {
+      expect(firstStarted && secondStarted).toBe(true);
+    });
+
+    controller.abort();
+    // 延迟结算 second，验证 searchFuse 在退出前等待在途 Promise 收敛。
+    setTimeout(() => {
+      pendingSecond.reject(new DOMException("late abort", "AbortError"));
+    }, 10);
+
+    const output = await pending;
+    expect(output.usedProviders).toEqual([]);
+    expect(output.degraded).toContainEqual({ provider: "unconfigured", reason: "missing_key" });
+    expect(output.degraded.filter((entry) => entry.provider === "caller")).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+  });
+
+  it("fetch 跳过付费/未配置源，并在上游普通错误时记熔断失败继续回退", async () => {
+    const deepseek = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com",
+        finalUrl: "https://example.com",
+        title: "Paid",
+        content: "paid",
+      }),
+    );
+    const jina = vi.fn(() => Promise.reject(new ProviderError("http_error", "jina 502", 502)));
+    const readability = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com",
+        finalUrl: "https://example.com",
+        title: "Recovered",
+        content: "clean text",
+      }),
+    );
+
+    const registry = new ProviderRegistry();
+    registry.registerFetch(makeFetchProvider({ id: "deepseek", costTier: "pay_per_use", handler: deepseek }));
+    registry.registerFetch(makeFetchProvider({ id: "jina", handler: jina }));
+    registry.registerFetch(makeFetchProvider({ id: "readability", costTier: "free_keyless", handler: readability }));
+
+    const mesh = new SearchMesh({
+      config: createConfig({ fetchOrder: ["deepseek", "jina", "readability"] }),
+      registry,
+      failureThreshold: 1,
+      cooldownMs: 60_000,
+    });
+
+    const output = await mesh.fetch({
+      url: "https://example.com",
+      format: "markdown",
+      maxChars: 100,
+      mode: "free",
+    });
+    expect(deepseek).not.toHaveBeenCalled();
+    expect(output.usedProviders).toEqual(["readability"]);
+    expect(output.degraded).toEqual([
+      { provider: "deepseek", reason: "skipped_paid" },
+      { provider: "jina", reason: "http_error", detail: "jina 502" },
+    ]);
+    expect(mesh.getProvidersStatus("fetch").find((p) => p.id === "jina")?.circuitState).toBe("open");
+  });
+
+  it("half_open 探针在途期间的并发请求直接记 circuit_open，不重复放行", async () => {
+    let clock = 0;
+    let calls = 0;
+    const probe = createDeferred<ProviderSearchItem[]>();
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "exa",
+        qps: 10,
+        handler: () => {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.reject(new ProviderError("http_error", "open breaker", 500));
+          }
+          return probe.promise;
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["exa"], cacheTtlMs: 0 }),
+      registry,
+      now: () => clock,
+      failureThreshold: 1,
+      cooldownMs: 500,
+    });
+
+    await mesh.search({ query: "trip", maxResults: 5, mode: "fallback" });
+    clock = 600;
+
+    const firstProbe = mesh.search({ query: "probe-1", maxResults: 5, mode: "fallback" });
+    const concurrent = await mesh.search({ query: "probe-2", maxResults: 5, mode: "fallback" });
+
+    expect(calls).toBe(2);
+    expect(concurrent.degraded).toEqual([{ provider: "exa", reason: "circuit_open" }]);
+
+    probe.resolve([{ title: "Back", url: "https://example.com", snippet: "ok" }]);
+    const firstResult = await firstProbe;
+    expect(firstResult.usedProviders).toEqual(["exa"]);
+  });
 });

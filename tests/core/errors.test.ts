@@ -3,6 +3,7 @@ import {
   MAX_ERROR_DETAIL_LENGTH,
   ProviderError,
   isAbortOrTimeoutError,
+  redactAndSummarizeErrorText,
   redactSecrets,
   toDegradationEntry,
 } from "../../src/core/errors.js";
@@ -29,12 +30,13 @@ describe("isAbortOrTimeoutError", () => {
     );
     expect(isAbortOrTimeoutError(new Error("ECONNRESET"))).toBe(false);
     expect(isAbortOrTimeoutError("AbortError")).toBe(false);
+    expect(isAbortOrTimeoutError(null)).toBe(false);
   });
 });
 
 describe("redactSecrets", () => {
-  it("按长度降序脱敏已知 secret，避免短串遮盖后残留尾部", () => {
-    const redacted = redactSecrets("key=sk-1234567890 short=sk-123", ["sk-123", "sk-1234567890"]);
+  it("忽略空密钥项并按长度降序脱敏已知 secret，避免短串遮盖后残留尾部", () => {
+    const redacted = redactSecrets("key=sk-1234567890 short=sk-123", ["", "sk-123", "sk-1234567890"]);
     expect(redacted).not.toContain("7890");
     expect(redacted).not.toContain("sk-123");
     expect(redacted).toBe("key=[REDACTED] short=[REDACTED]");
@@ -105,5 +107,17 @@ describe("toDegradationEntry", () => {
 
     const emptyDetailEntry = toDegradationEntry("jina", new ProviderError("empty_results", ""), []);
     expect("detail" in emptyDetailEntry).toBe(false);
+
+    const nonErrorTimeout = toDegradationEntry("exa", { name: "TimeoutError" }, []);
+    expect(nonErrorTimeout.reason).toBe("timeout");
+
+    const nonErrorNetwork = toDegradationEntry("brave", "socket hang up", []);
+    expect(nonErrorNetwork).toEqual({
+      provider: "brave",
+      reason: "network_error",
+      detail: "socket hang up",
+    });
+
+    expect(redactAndSummarizeErrorText("abcdef", [], 3)).toBe("abc");
   });
 });

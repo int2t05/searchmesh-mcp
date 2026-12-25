@@ -445,4 +445,111 @@ describe("MCP Server", () => {
     expect(res.payload.degraded[0]?.reason).toBe("timeout");
     expect(fetchStub).not.toHaveBeenCalled();
   });
+
+  it("forwards include_domains/exclude_domains, omits absent optional item fields, and uses injected clock", async () => {
+    let now = 1_000;
+    const fetchStub = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                title: "Allowed Doc",
+                url: "https://docs.example.com/a",
+                highlights: ["allowed"],
+              },
+              {
+                title: "Excluded Doc",
+                url: "https://spam.example.com/b",
+                highlights: ["blocked"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const mesh = createSearchMesh({
+      env: { EXA_API_KEY: "test-key", SEARCHMESH_CACHE_TTL_MS: "500" },
+      fetch: fetchStub,
+      now: () => now,
+    });
+    const client = await connectServer(mesh);
+
+    interface SearchPayload {
+      results: Array<Record<string, unknown>>;
+      cache_hit: boolean;
+    }
+
+    const first = parseJsonResult<SearchPayload>(
+      await client.callTool({
+        name: "web_search",
+        arguments: {
+          query: "filtered",
+          include_domains: ["example.com"],
+          exclude_domains: ["spam.example.com"],
+        },
+      }),
+    );
+    expect(first.isError).toBe(false);
+    expect(first.payload.cache_hit).toBe(false);
+    expect(first.payload.results).toEqual([
+      {
+        title: "Allowed Doc",
+        url: "https://docs.example.com/a",
+        snippet: "allowed",
+        provider: "exa",
+      },
+    ]);
+    expect("score" in first.payload.results[0]!).toBe(false);
+    expect("published_at" in first.payload.results[0]!).toBe(false);
+
+    now = 1_600;
+    const expired = parseJsonResult<SearchPayload>(
+      await client.callTool({
+        name: "web_search",
+        arguments: {
+          query: "filtered",
+          include_domains: ["example.com"],
+          exclude_domains: ["spam.example.com"],
+        },
+      }),
+    );
+    expect(expired.payload.cache_hit).toBe(false);
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+  });
+
+  it("redacts non-Error throws and unexpected web_fetch/providers_status failures", async () => {
+    const secret = "handler-secret-555";
+    const mesh = createSearchMesh({ env: { EXA_API_KEY: secret } });
+    vi.spyOn(mesh, "search").mockImplementationOnce(() => {
+      const thrown: unknown = `search panic ${secret}`;
+      throw thrown;
+    });
+    vi.spyOn(mesh, "fetch").mockRejectedValueOnce(new Error(`fetch panic ${secret}`));
+    vi.spyOn(mesh, "getProvidersStatus").mockImplementationOnce(() => {
+      throw new Error(`status panic ${secret}`);
+    });
+
+    const client = await connectServer(mesh);
+
+    const searchErr = parseJsonResult<{ error: string }>(
+      await client.callTool({ name: "web_search", arguments: { query: "boom" } }),
+    );
+    expect(searchErr.isError).toBe(true);
+    expect(searchErr.payload.error).toBe("search panic [REDACTED]");
+
+    const fetchErr = parseJsonResult<{ error: string }>(
+      await client.callTool({ name: "web_fetch", arguments: { url: "https://example.com" } }),
+    );
+    expect(fetchErr.isError).toBe(true);
+    expect(fetchErr.payload.error).toBe("fetch panic [REDACTED]");
+
+    const statusErr = parseJsonResult<{ error: string }>(
+      await client.callTool({ name: "providers_status", arguments: {} }),
+    );
+    expect(statusErr.isError).toBe(true);
+    expect(statusErr.payload.error).toBe("status panic [REDACTED]");
+  });
 });

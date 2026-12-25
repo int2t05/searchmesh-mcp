@@ -7,6 +7,7 @@ describe("normalizeUrl", () => {
       "https://example.com/docs/guide",
     );
     expect(normalizeUrl("HTTP://Example.COM:80/")).toBe("http://example.com/");
+    expect(normalizeUrl("https://example.com///")).toBe("https://example.com/");
     expect(normalizeUrl("https://example.com:8443/api/")).toBe("https://example.com:8443/api");
   });
 
@@ -61,9 +62,12 @@ describe("matchesDomainFilter", () => {
     ).toBe(true);
   });
 
-  it("无有效过滤项时放行，有过滤项但 URL 非法时拒绝", () => {
+  it("无有效过滤项时放行，有过滤项但 URL 非法时拒绝，仅 exclude 且未命中时放行", () => {
     expect(matchesDomainFilter("not-a-url")).toBe(true);
-    expect(matchesDomainFilter("not-a-url", [], ["  "])).toBe(true);
+    expect(matchesDomainFilter("not-a-url", [], ["  ", "http://[invalid"])).toBe(true);
+    expect(matchesDomainFilter("https://ok.example.com/a", undefined, ["spam.example.com"])).toBe(
+      true,
+    );
     expect(matchesDomainFilter("not-a-url", ["example.com"])).toBe(false);
     expect(matchesDomainFilter("not-a-url", undefined, ["example.com"])).toBe(false);
   });

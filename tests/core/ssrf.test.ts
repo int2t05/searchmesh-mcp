@@ -124,9 +124,16 @@ describe("isBlockedIp", () => {
       "127.0.0.1%eth0",
       "fe80::1%",
       "2001:db8:::1",
+      "2001:db8::1:2:3:4:5:6:7",
+      "1::2::3",
+      "2001:db8::127.0.0.1:1",
+      "2001:db8::999.0.0.1",
+      "fe80::zzzz",
     ]) {
       expect(isBlockedIp(invalid), invalid).toBe(true);
     }
+
+    expect(isBlockedIp("2606:2800:0220:0001:0248:1893:25c8:1946")).toBe(false);
   });
 });
 
@@ -170,6 +177,7 @@ describe("assertSafePublicUrl", () => {
       "http://app.sub.localhost/",
       "http://metadata.google.internal/computeMetadata/v1/",
       "http://METADATA.GOOGLE.INTERNAL./",
+      "http://./",
       "http://127.0.0.1/",
       "http://127.0.0.1./",
       "http://2130706433/",
@@ -328,5 +336,15 @@ describe("ssrfSafeFetch", () => {
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 301 });
     expect(hops).toBe(3);
+
+    const badLocationFetch: FetchLike = () =>
+      Promise.resolve(new Response(null, { status: 302, headers: { location: "http://[::1" } }));
+    await expect(
+      ssrfSafeFetch(
+        "https://example.com/bad-loc",
+        {},
+        { fetch: badLocationFetch, lookup: publicLookup },
+      ),
+    ).rejects.toMatchObject({ reason: "blocked_url", statusCode: 302 });
   });
 });

@@ -1,0 +1,159 @@
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const INDEX_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/index.ts");
+
+const originalArgv = [...process.argv];
+const originalExitCode = process.exitCode;
+const originalExaApiKey = process.env["EXA_API_KEY"];
+const tempDirs: string[] = [];
+
+function createIndexSymlink(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "searchmesh-cli-test-"));
+  tempDirs.push(dir);
+  const linkPath = path.join(dir, "searchmesh-mcp");
+  symlinkSync(INDEX_PATH, linkPath);
+  return linkPath;
+}
+
+function restoreEnv(): void {
+  process.argv.splice(0, process.argv.length, ...originalArgv);
+  process.exitCode = originalExitCode;
+  if (originalExaApiKey === undefined) {
+    delete process.env["EXA_API_KEY"];
+  } else {
+    process.env["EXA_API_KEY"] = originalExaApiKey;
+  }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.doUnmock("@modelcontextprotocol/sdk/server/stdio.js");
+  vi.doUnmock("../src/server.js");
+  vi.resetModules();
+  restoreEnv();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("CLI entrypoint (src/index.ts)", () => {
+  it("does not start stdio server when argv[1] is empty or nonexistent", async () => {
+    const startSpy = vi.fn(() => Promise.resolve());
+    vi.doMock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
+      StdioServerTransport: class {
+        onmessage?: (message: unknown) => void;
+        onerror?: (error: Error) => void;
+        onclose?: () => void;
+        start = startSpy;
+        send = () => Promise.resolve();
+        close = () => Promise.resolve();
+      },
+    }));
+
+    process.argv[1] = "";
+    vi.resetModules();
+    await import("../src/index.js");
+    expect(startSpy).not.toHaveBeenCalled();
+
+    process.argv[1] = path.join(tmpdir(), "searchmesh-does-not-exist-entry.js");
+    vi.resetModules();
+    await import("../src/index.js");
+    expect(startSpy).not.toHaveBeenCalled();
+  });
+
+  it("starts MCP server over stdio when invoked via a symlink (npx/global bin)", async () => {
+    const startSpy = vi.fn(() => Promise.resolve());
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.doMock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
+      StdioServerTransport: class {
+        onmessage?: (message: unknown) => void;
+        onerror?: (error: Error) => void;
+        onclose?: () => void;
+        start = startSpy;
+        send = () => Promise.resolve();
+        close = () => Promise.resolve();
+      },
+    }));
+
+    process.argv[1] = createIndexSymlink();
+    vi.resetModules();
+    await import("../src/index.js");
+
+    await vi.waitFor(() => {
+      expect(startSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(stderrSpy).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(originalExitCode);
+  });
+
+  it("redacts configured secrets and sets exitCode=1 when startup fails after mesh init", async () => {
+    const secret = "idx-configured-secret-42";
+    const startError = new Error(`connect boom ${secret} Bearer tok-xyz`);
+    delete startError.stack;
+    const chunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    });
+    vi.doMock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
+      StdioServerTransport: class {
+        onmessage?: (message: unknown) => void;
+        onerror?: (error: Error) => void;
+        onclose?: () => void;
+        start = () => Promise.reject(startError);
+        send = () => Promise.resolve();
+        close = () => Promise.resolve();
+      },
+    }));
+
+    process.env["EXA_API_KEY"] = secret;
+    process.argv[1] = createIndexSymlink();
+    vi.resetModules();
+    await import("../src/index.js");
+
+    await vi.waitFor(() => {
+      expect(stderrSpy).toHaveBeenCalled();
+    });
+    const output = chunks.join("");
+    expect(output).toContain("searchmesh-mcp failed to start:");
+    expect(output).not.toContain(secret);
+    expect(output).not.toContain("tok-xyz");
+    expect(output).toContain("[REDACTED]");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("redacts bearer patterns and handles non-Error throws before mesh init", async () => {
+    const chunks: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    });
+    vi.doMock("../src/server.js", () => ({
+      PACKAGE_NAME: "searchmesh-mcp",
+      createMcpServer: vi.fn(),
+      createSearchMesh: () => {
+        const thrown: unknown = "early crash Bearer early-secret-99";
+        throw thrown;
+      },
+    }));
+
+    process.argv[1] = createIndexSymlink();
+    vi.resetModules();
+    await import("../src/index.js");
+
+    await vi.waitFor(() => {
+      expect(stderrSpy).toHaveBeenCalled();
+    });
+    const output = chunks.join("");
+    expect(output).toContain("searchmesh-mcp failed to start: early crash Bearer [REDACTED]");
+    expect(output).not.toContain("early-secret-99");
+    expect(process.exitCode).toBe(1);
+  });
+});

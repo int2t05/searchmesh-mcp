@@ -218,6 +218,38 @@ describe("exa search provider", () => {
     const body = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
     expect(body["numResults"]).toBe(20);
     expect(body["startPublishedDate"]).toBeUndefined();
+
+    await provider.search(
+      { query: "nan", maxResults: Number.NaN },
+      makeContext(fetchMock, { EXA_API_KEY: "k" }),
+    );
+    expect((readJsonBody(fetchMock.mock.calls[1]?.[1]) as Record<string, unknown>)["numResults"]).toBe(1);
+  });
+
+  it("跳过非对象与非法 URL 条目，并在 text 短于上限或无摘要时正确回退", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            null,
+            { title: "Missing URL" },
+            { title: "Empty URL", url: "   " },
+            { title: "Bad URL", url: "not-a-url" },
+            { title: "Short Text", url: "https://example.com/short", text: "concise text" },
+            { url: "https://example.com/empty" },
+          ],
+        }),
+      ),
+    );
+    const provider = createExaSearchProvider();
+    const items = await provider.search(
+      { query: "edge", maxResults: 5 },
+      makeContext(fetchMock, { EXA_API_KEY: "k" }),
+    );
+    expect(items).toEqual([
+      { title: "Short Text", url: "https://example.com/short", snippet: "concise text" },
+      { title: "", url: "https://example.com/empty", snippet: "" },
+    ]);
   });
 
   it("处理 429/500 脱敏错误、非法 JSON 与缺失 results", async () => {
@@ -345,6 +377,35 @@ describe("tavily search provider", () => {
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(invalidJsonFetch, { TAVILY_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.search(
+        { query: "q", maxResults: 5 },
+        makeContext(() => Promise.resolve(jsonResponse({ results: "bad" })), {
+          TAVILY_API_KEY: secret,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    const edgeFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            "not-an-obj",
+            { title: "Missing URL" },
+            { url: "  " },
+            { url: "invalid-url" },
+            { url: "https://example.com/min" },
+          ],
+        }),
+      ),
+    );
+    const edgeItems = await provider.search(
+      { query: "edge", maxResults: Number.NaN, freshness: "decade" },
+      makeContext(edgeFetch, { TAVILY_API_KEY: secret }),
+    );
+    expect(edgeItems).toEqual([{ title: "", url: "https://example.com/min", snippet: "" }]);
+    expect(readJsonBody(edgeFetch.mock.calls[0]?.[1])).toEqual({ query: "edge", max_results: 1 });
   });
 });
 
@@ -435,11 +496,54 @@ describe("brave search provider", () => {
     await expect(
       provider.search(
         { query: "bad", maxResults: 5 },
+        makeContext(() => Promise.resolve(jsonResponse([])), {
+          BRAVE_API_KEY: secret,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.search(
+        { query: "bad", maxResults: 5 },
         makeContext(() => Promise.resolve(jsonResponse({ web: "invalid" })), {
           BRAVE_API_KEY: secret,
         }),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.search(
+        { query: "bad", maxResults: 5 },
+        makeContext(() => Promise.resolve(jsonResponse({ web: { results: "invalid" } })), {
+          BRAVE_API_KEY: secret,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    const edgeFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          web: {
+            results: [
+              null,
+              { title: "Missing URL" },
+              { url: "" },
+              { url: "not-a-url" },
+              { url: "javascript:void(0)" },
+              { url: "https://example.org/minimal" },
+            ],
+          },
+        }),
+      ),
+    );
+    const edgeItems = await provider.search(
+      { query: "edge", maxResults: Number.NaN, freshness: "invalid" },
+      makeContext(edgeFetch, { BRAVE_API_KEY: secret }),
+    );
+    expect(edgeItems).toEqual([{ title: "", url: "https://example.org/minimal", snippet: "" }]);
+    const parsedEdgeUrl = new URL(readRequestUrl(edgeFetch.mock.calls[0]![0]));
+    expect(parsedEdgeUrl.searchParams.get("count")).toBe("1");
+    expect(parsedEdgeUrl.searchParams.get("freshness")).toBeNull();
 
     await expect(
       provider.search(
@@ -576,6 +680,38 @@ describe("deepseek search provider", () => {
         makeContext(() => Promise.resolve(new Response("bad")), { DEEPSEEK_API_KEY: secret }),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    await expect(
+      provider.search(
+        { query: "q", maxResults: 5 },
+        makeContext(() => Promise.resolve(jsonResponse({ results: null })), {
+          DEEPSEEK_API_KEY: secret,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    const edgeFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            42,
+            { title: "Missing URL" },
+            { url: "   " },
+            { url: "not-a-url" },
+            { url: "ftp://example.com/file" },
+            { url: "https://ds.example.com/no-snippet" },
+          ],
+        }),
+      ),
+    );
+    const edgeItems = await provider.search(
+      { query: "edge", maxResults: Number.NaN },
+      makeContext(edgeFetch, { DEEPSEEK_API_KEY: secret }),
+    );
+    expect(edgeItems).toEqual([
+      { title: "", url: "https://ds.example.com/no-snippet", snippet: "" },
+    ]);
+    expect(readJsonBody(edgeFetch.mock.calls[0]?.[1])).toEqual({ query: "edge", count: 1 });
   });
 });
 
@@ -680,6 +816,26 @@ describe("searxng search provider", () => {
         makeContext(() => Promise.resolve(jsonResponse({ results: "nope" })), env),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    const edgeItems = await provider.search(
+      { query: "edge", maxResults: Number.NaN, freshness: "decade" },
+      makeContext(
+        () =>
+          Promise.resolve(
+            jsonResponse({
+              results: [
+                null,
+                { title: "Missing URL" },
+                { url: "  " },
+                { url: "not-a-url" },
+                { url: "https://searx.example.org/min" },
+              ],
+            }),
+          ),
+        env,
+      ),
+    );
+    expect(edgeItems).toEqual([{ title: "", url: "https://searx.example.org/min", snippet: "" }]);
   });
 });
 
@@ -711,8 +867,34 @@ describe("duckduckgo search provider", () => {
           <div class="result__snippet">Second snippet</div>
         </div>
         <div class="result">
+          <div class="result__snippet">Missing anchor</div>
+        </div>
+        <div class="result">
+          <a class="result__a">Missing href</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="   ">Empty href</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="http://[invalid">Malformed href</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="mailto:user@example.com">Mailto href</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Unmarked ad</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="//duckduckgo.com/l/">Missing uddg</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="//duckduckgo.com/l/?uddg=   ">Empty uddg</a>
+        </div>
+        <div class="result">
+          <a class="result__a" href="//duckduckgo.com/l/?uddg=not-a-url">Invalid uddg</a>
+        </div>
+        <div class="result">
           <a class="result__a" href="https://example.net/third">Third Title</a>
-          <div class="result__snippet">Truncated</div>
         </div>
       </body></html>
     `;
@@ -720,6 +902,13 @@ describe("duckduckgo search provider", () => {
     const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(htmlResponse(html)));
     const ctx = makeContext(fetchMock);
     const items = await provider.search({ query: "node mcp", maxResults: 2 }, ctx);
+    const allItems = await provider.search({ query: "node mcp", maxResults: Number.NaN }, ctx);
+    expect(allItems).toHaveLength(3);
+    expect(allItems[2]).toEqual({
+      title: "Third Title",
+      url: "https://example.net/third",
+      snippet: "",
+    });
 
     const [rawUrl, init] = fetchMock.mock.calls[0]!;
     const parsedUrl = new URL(readRequestUrl(rawUrl));
