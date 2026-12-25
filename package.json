@@ -17,11 +17,15 @@
   },
   "scripts": {
     "check:docs": "node scripts/check-docs.mjs",
+    "check:audit": "npm audit --audit-level=high",
     "lint": "eslint . --max-warnings 0",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.eslint.json --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/index.js', 0o755))\"",
-    "verify": "npm run check:docs && npm run lint && npm run typecheck && npm run test && npm run build"
+    "test:stdio": "node scripts/smoke-stdio.mjs",
+    "test:pack": "node scripts/smoke-pack.mjs",
+    "verify": "npm run check:docs && npm run lint && npm run typecheck && npm run test:coverage && npm run build && npm run test:stdio && npm run test:pack"
   },
   "keywords": [
     "mcp",
