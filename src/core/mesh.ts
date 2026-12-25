@@ -1,0 +1,541 @@
+/**
+ * SearchMesh 聚合路由器：收拢缓存、限流、熔断、SSRF 入口校验、回退与 RRF 融合。
+ */
+import { ProviderError, toDegradationEntry } from "./errors.js";
+import { fuseSearchResults } from "./fusion.js";
+import { createTimeoutSignal } from "./http.js";
+import type { ProviderRegistry } from "./registry.js";
+import {
+  CircuitBreaker,
+  LruTtlCache,
+  SlidingWindowRateLimiter,
+} from "./resilience.js";
+import type {
+  Clock,
+  DegradationEntry,
+  FetchInput,
+  FetchLike,
+  FetchOutput,
+  FetchProvider,
+  FetchRouteMode,
+  ProviderContext,
+  ProviderFetchInput,
+  ProviderKind,
+  ProviderSearchInput,
+  ProviderSearchItem,
+  ProviderStatus,
+  RouteMode,
+  SearchInput,
+  SearchMeshConfig,
+  SearchOutput,
+  SearchProvider,
+  SearchResultItem,
+} from "./types.js";
+import { matchesDomainFilter, normalizeUrl } from "./url.js";
+
+export interface SearchMeshOptions {
+  config: SearchMeshConfig;
+  registry: ProviderRegistry;
+  fetch?: FetchLike;
+  now?: Clock;
+  validateFetchUrl?: (url: string, signal: AbortSignal) => Promise<void>;
+  failureThreshold?: number;
+  cooldownMs?: number;
+}
+
+interface SearchBatchOutcome {
+  ok: true;
+  order: number;
+  provider: string;
+  items: ProviderSearchItem[];
+}
+
+interface SearchFailureOutcome {
+  ok: false;
+  degraded: DegradationEntry;
+}
+
+type SearchInvokeOutcome = SearchBatchOutcome | SearchFailureOutcome;
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function normalizeDomainsForKey(domains?: readonly string[]): string[] {
+  if (domains === undefined || domains.length === 0) {
+    return [];
+  }
+  return [
+    ...new Set(
+      domains
+        .map((domain) => domain.trim().toLowerCase())
+        .filter((domain) => domain.length > 0),
+    ),
+  ].sort(compareCodeUnits);
+}
+
+function buildSearchCacheKey(input: SearchInput): string {
+  return JSON.stringify([
+    input.query.trim().toLowerCase(),
+    input.maxResults,
+    input.mode,
+    input.freshness?.trim().toLowerCase() ?? "",
+    normalizeDomainsForKey(input.includeDomains),
+    normalizeDomainsForKey(input.excludeDomains),
+  ]);
+}
+
+function buildFetchCacheKey(input: FetchInput): string {
+  return JSON.stringify([
+    normalizeUrl(input.url),
+    input.format,
+    input.maxChars,
+    input.mode,
+  ]);
+}
+
+function cloneSearchOutput(output: SearchOutput, cacheHit: boolean): SearchOutput {
+  return {
+    results: output.results.map((item) => ({ ...item })),
+    usedProviders: [...output.usedProviders],
+    degraded: output.degraded.map((entry) => ({ ...entry })),
+    cacheHit,
+  };
+}
+
+function cloneFetchOutput(output: FetchOutput, cacheHit: boolean): FetchOutput {
+  return {
+    ...output,
+    usedProviders: [...output.usedProviders],
+    degraded: output.degraded.map((entry) => ({ ...entry })),
+    cacheHit,
+  };
+}
+
+function toProviderSearchInput(input: SearchInput): ProviderSearchInput {
+  const providerInput: ProviderSearchInput = {
+    query: input.query,
+    maxResults: input.maxResults,
+  };
+  if (input.freshness !== undefined) {
+    providerInput.freshness = input.freshness;
+  }
+  if (input.includeDomains !== undefined) {
+    providerInput.includeDomains = input.includeDomains;
+  }
+  if (input.excludeDomains !== undefined) {
+    providerInput.excludeDomains = input.excludeDomains;
+  }
+  return providerInput;
+}
+
+function toSearchResultItem(item: ProviderSearchItem, provider: string): SearchResultItem {
+  const result: SearchResultItem = {
+    title: item.title,
+    url: item.url,
+    snippet: item.snippet,
+    provider,
+  };
+  if (item.score !== undefined) {
+    result.score = item.score;
+  }
+  if (item.publishedAt !== undefined) {
+    result.publishedAt = item.publishedAt;
+  }
+  return result;
+}
+
+function filterSearchItems(
+  items: readonly ProviderSearchItem[],
+  input: ProviderSearchInput,
+): ProviderSearchItem[] {
+  return items.filter(
+    (item) =>
+      item.url.trim().length > 0 &&
+      item.title.trim().length > 0 &&
+      matchesDomainFilter(item.url, input.includeDomains, input.excludeDomains),
+  );
+}
+
+function isBlockedUrlError(err: unknown): boolean {
+  return err instanceof ProviderError && err.reason === "blocked_url";
+}
+
+function emptyFetchOutput(url: string, degraded: DegradationEntry[]): FetchOutput {
+  return {
+    url,
+    finalUrl: url,
+    title: "",
+    content: "",
+    truncated: false,
+    usedProviders: [],
+    degraded,
+    cacheHit: false,
+  };
+}
+
+export class SearchMesh {
+  private readonly config: SearchMeshConfig;
+  private readonly registry: ProviderRegistry;
+  private readonly fetchImpl: FetchLike;
+  private readonly now: Clock;
+  private readonly validateFetchUrl: ((url: string, signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly searchCache: LruTtlCache<SearchOutput>;
+  private readonly fetchCache: LruTtlCache<FetchOutput>;
+  private readonly rateLimiter: SlidingWindowRateLimiter;
+  private readonly breaker: CircuitBreaker;
+
+  constructor(options: SearchMeshOptions) {
+    this.config = options.config;
+    this.registry = options.registry;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.now = options.now ?? (() => Date.now());
+    this.validateFetchUrl = options.validateFetchUrl;
+    this.searchCache = new LruTtlCache<SearchOutput>({
+      ttlMs: options.config.cacheTtlMs,
+      maxEntries: options.config.cacheMaxEntries,
+    });
+    this.fetchCache = new LruTtlCache<FetchOutput>({
+      ttlMs: options.config.cacheTtlMs,
+      maxEntries: options.config.cacheMaxEntries,
+    });
+    this.rateLimiter = new SlidingWindowRateLimiter();
+
+    const breakerOptions: { failureThreshold?: number; cooldownMs?: number } = {};
+    if (options.failureThreshold !== undefined) {
+      breakerOptions.failureThreshold = options.failureThreshold;
+    }
+    if (options.cooldownMs !== undefined) {
+      breakerOptions.cooldownMs = options.cooldownMs;
+    }
+    this.breaker = new CircuitBreaker(breakerOptions);
+  }
+
+  async search(input: SearchInput, parentSignal?: AbortSignal): Promise<SearchOutput> {
+    const cacheKey = buildSearchCacheKey(input);
+    const cached = this.searchCache.get(cacheKey, this.now());
+    if (cached !== undefined) {
+      return cloneSearchOutput(cached, true);
+    }
+
+    const candidates = this.registry.listSearch(this.config.searchOrder);
+    const providerInput = toProviderSearchInput(input);
+    const output =
+      input.mode === "fuse"
+        ? await this.searchFuse(candidates, providerInput, input.mode, parentSignal)
+        : await this.searchFallback(candidates, providerInput, input.mode, parentSignal);
+
+    if (output.usedProviders.length > 0) {
+      this.searchCache.set(cacheKey, cloneSearchOutput(output, false), this.now());
+    }
+    return cloneSearchOutput(output, false);
+  }
+
+  async fetch(input: FetchInput, parentSignal?: AbortSignal): Promise<FetchOutput> {
+    // 入口 SSRF 校验优先于缓存读取，确保被拦截地址绝不会命中旧缓存或触发上游调用。
+    if (this.validateFetchUrl !== undefined) {
+      const { signal, dispose } = createTimeoutSignal(
+        parentSignal ?? new AbortController().signal,
+        this.config.requestTimeoutMs,
+      );
+      try {
+        await this.validateFetchUrl(input.url, signal);
+      } catch (err) {
+        return emptyFetchOutput(input.url, [
+          toDegradationEntry("ssrf_guard", err, this.config.secrets),
+        ]);
+      } finally {
+        dispose();
+      }
+    }
+
+    const cacheKey = buildFetchCacheKey(input);
+    const cached = this.fetchCache.get(cacheKey, this.now());
+    if (cached !== undefined) {
+      return cloneFetchOutput(cached, true);
+    }
+
+    const candidates = this.registry.listFetch(this.config.fetchOrder);
+    const providerInput: ProviderFetchInput = {
+      url: input.url,
+      format: input.format,
+      maxChars: input.maxChars,
+    };
+    const degraded: DegradationEntry[] = [];
+
+    for (const provider of candidates) {
+      if (!this.tryAcquireProvider(provider, input.mode, degraded)) {
+        continue;
+      }
+
+      const { signal, dispose } = createTimeoutSignal(
+        parentSignal ?? new AbortController().signal,
+        this.config.requestTimeoutMs,
+      );
+      try {
+        const result = await provider.fetch(providerInput, this.createProviderContext(signal));
+        if (result.content.trim().length === 0) {
+          this.breaker.recordSuccess(provider.id);
+          degraded.push({ provider: provider.id, reason: "empty_results" });
+          continue;
+        }
+
+        this.breaker.recordSuccess(provider.id);
+        const maxChars = Math.max(0, input.maxChars);
+        const truncated = result.content.length > maxChars;
+        const output: FetchOutput = {
+          url: result.url,
+          finalUrl: result.finalUrl,
+          title: result.title,
+          content: truncated ? result.content.slice(0, maxChars) : result.content,
+          truncated,
+          usedProviders: [provider.id],
+          degraded,
+          cacheHit: false,
+        };
+        this.fetchCache.set(cacheKey, cloneFetchOutput(output, false), this.now());
+        return cloneFetchOutput(output, false);
+      } catch (err) {
+        if (isBlockedUrlError(err)) {
+          // blocked_url 属目标策略拦截而非上游故障，释放探针并立即终止回退防止绕过 SSRF。
+          this.breaker.recordSuccess(provider.id);
+          degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
+          return emptyFetchOutput(input.url, degraded);
+        }
+        this.breaker.recordFailure(provider.id, this.now());
+        degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
+      } finally {
+        dispose();
+      }
+    }
+
+    return emptyFetchOutput(input.url, degraded);
+  }
+
+  getProvidersStatus(kind?: ProviderKind): ProviderStatus[] {
+    const currentNow = this.now();
+    const statuses: ProviderStatus[] = [];
+
+    if (kind === undefined || kind === "search") {
+      const searchProviders = this.registry.listSearch(this.config.searchOrder);
+      searchProviders.forEach((provider, index) => {
+        statuses.push(this.buildProviderStatus(provider, index + 1, currentNow));
+      });
+    }
+
+    if (kind === undefined || kind === "fetch") {
+      const fetchProviders = this.registry.listFetch(this.config.fetchOrder);
+      fetchProviders.forEach((provider, index) => {
+        statuses.push(this.buildProviderStatus(provider, index + 1, currentNow));
+      });
+    }
+
+    return statuses;
+  }
+
+  private async searchFallback(
+    candidates: readonly SearchProvider[],
+    input: ProviderSearchInput,
+    mode: RouteMode,
+    parentSignal?: AbortSignal,
+  ): Promise<SearchOutput> {
+    const degraded: DegradationEntry[] = [];
+
+    for (let index = 0; index < candidates.length; index += 1) {
+      const provider = candidates[index];
+      if (provider === undefined) {
+        continue;
+      }
+      if (!this.tryAcquireProvider(provider, mode, degraded)) {
+        continue;
+      }
+
+      const outcome = await this.invokeSearchProvider(provider, index, input, parentSignal);
+      if (outcome.ok) {
+        const sliced = outcome.items.slice(0, Math.max(0, input.maxResults));
+        if (sliced.length === 0) {
+          degraded.push({ provider: provider.id, reason: "empty_results" });
+          continue;
+        }
+        return {
+          results: sliced.map((item) => toSearchResultItem(item, provider.id)),
+          usedProviders: [provider.id],
+          degraded,
+          cacheHit: false,
+        };
+      }
+      degraded.push(outcome.degraded);
+    }
+
+    return { results: [], usedProviders: [], degraded, cacheHit: false };
+  }
+
+  private async searchFuse(
+    candidates: readonly SearchProvider[],
+    input: ProviderSearchInput,
+    mode: RouteMode,
+    parentSignal?: AbortSignal,
+  ): Promise<SearchOutput> {
+    const targetCount = Math.max(1, this.config.fuseMaxProviders);
+    const degraded: DegradationEntry[] = [];
+    const successful: SearchBatchOutcome[] = [];
+    const inFlight = new Set<Promise<void>>();
+    let nextIndex = 0;
+
+    while (successful.length < targetCount) {
+      while (inFlight.size + successful.length < targetCount && nextIndex < candidates.length) {
+        const currentIndex = nextIndex;
+        const candidate = candidates[currentIndex];
+        nextIndex += 1;
+        if (candidate === undefined) {
+          break;
+        }
+        if (!this.tryAcquireProvider(candidate, mode, degraded)) {
+          continue;
+        }
+
+        const task: Promise<void> = this.invokeSearchProvider(
+          candidate,
+          currentIndex,
+          input,
+          parentSignal,
+        )
+          .then((outcome) => {
+            if (outcome.ok) {
+              successful.push(outcome);
+            } else {
+              degraded.push(outcome.degraded);
+            }
+          })
+          .finally(() => {
+            inFlight.delete(task);
+          });
+        inFlight.add(task);
+      }
+
+      if (inFlight.size === 0) {
+        break;
+      }
+      await Promise.race(inFlight);
+    }
+
+    if (successful.length === 0) {
+      return { results: [], usedProviders: [], degraded, cacheHit: false };
+    }
+
+    // 按原始候选优先级排序，确保融合平局时顺序稳定且不受响应快慢影响。
+    successful.sort((a, b) => a.order - b.order);
+    const results = fuseSearchResults(successful, input.maxResults);
+    if (results.length === 0) {
+      return { results: [], usedProviders: [], degraded, cacheHit: false };
+    }
+
+    return {
+      results,
+      usedProviders: successful.map((batch) => batch.provider),
+      degraded,
+      cacheHit: false,
+    };
+  }
+
+  private async invokeSearchProvider(
+    provider: SearchProvider,
+    order: number,
+    input: ProviderSearchInput,
+    parentSignal?: AbortSignal,
+  ): Promise<SearchInvokeOutcome> {
+    const { signal, dispose } = createTimeoutSignal(
+      parentSignal ?? new AbortController().signal,
+      this.config.requestTimeoutMs,
+    );
+    try {
+      const items = await provider.search(input, this.createProviderContext(signal));
+      const filtered = filterSearchItems(items, input);
+      this.breaker.recordSuccess(provider.id);
+      if (filtered.length === 0) {
+        return {
+          ok: false,
+          degraded: { provider: provider.id, reason: "empty_results" },
+        };
+      }
+      return { ok: true, order, provider: provider.id, items: filtered };
+    } catch (err) {
+      if (isBlockedUrlError(err)) {
+        this.breaker.recordSuccess(provider.id);
+      } else {
+        this.breaker.recordFailure(provider.id, this.now());
+      }
+      return {
+        ok: false,
+        degraded: toDegradationEntry(provider.id, err, this.config.secrets),
+      };
+    } finally {
+      dispose();
+    }
+  }
+
+  private tryAcquireProvider(
+    provider: SearchProvider | FetchProvider,
+    mode: RouteMode | FetchRouteMode,
+    degraded: DegradationEntry[],
+  ): boolean {
+    if (!provider.isConfigured(this.config)) {
+      degraded.push({ provider: provider.id, reason: "missing_key" });
+      return false;
+    }
+
+    if (mode === "free" && provider.costTier === "pay_per_use") {
+      degraded.push({ provider: provider.id, reason: "skipped_paid" });
+      return false;
+    }
+
+    const currentNow = this.now();
+    // 先判 open 再检查限流，最后才调用 canRequest，避免限流跳过时误占 half_open 单探针。
+    if (this.breaker.getState(provider.id, currentNow) === "open") {
+      degraded.push({ provider: provider.id, reason: "circuit_open" });
+      return false;
+    }
+
+    if (!this.rateLimiter.tryAcquire(provider.id, provider.defaultRateLimitQps, currentNow)) {
+      degraded.push({ provider: provider.id, reason: "rate_limited" });
+      return false;
+    }
+
+    if (!this.breaker.canRequest(provider.id, currentNow)) {
+      degraded.push({ provider: provider.id, reason: "circuit_open" });
+      return false;
+    }
+
+    return true;
+  }
+
+  private createProviderContext(signal: AbortSignal): ProviderContext {
+    return {
+      config: this.config,
+      fetch: this.fetchImpl,
+      signal,
+      maxBytes: this.config.maxFetchBytes,
+    };
+  }
+
+  private buildProviderStatus(
+    provider: SearchProvider | FetchProvider,
+    priority: number,
+    currentNow: number,
+  ): ProviderStatus {
+    const configured = provider.isConfigured(this.config);
+    const circuitState = this.breaker.getState(provider.id, currentNow);
+    return {
+      id: provider.id,
+      kind: provider.kind,
+      costTier: provider.costTier,
+      configured,
+      available: configured && circuitState !== "open",
+      circuitState,
+      rateLimitQps: provider.defaultRateLimitQps,
+      priority,
+    };
+  }
+}
