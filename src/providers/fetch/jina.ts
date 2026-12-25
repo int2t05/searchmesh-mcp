@@ -8,6 +8,7 @@ import {
   readResponseJsonWithLimit,
   readString,
 } from "../../core/http.js";
+import { DEFAULT_USER_AGENT } from "../../core/meta.js";
 import type {
   FetchProvider,
   ProviderContext,
@@ -15,16 +16,19 @@ import type {
   ProviderFetchResult,
   SearchMeshConfig,
 } from "../../core/types.js";
-import { markdownToPlainText, normalizeWhitespace } from "./text.js";
+import { formatFetchContent } from "./text.js";
 
 const JINA_READER_PREFIX = "https://r.jina.ai/";
-const USER_AGENT = "searchmesh-mcp/0.1.0";
 
 export class JinaFetchProvider implements FetchProvider {
   readonly id = "jina";
   readonly kind = "fetch" as const;
   readonly costTier = "free_key" as const;
   readonly defaultRateLimitQps = 1;
+
+  getRateLimitQps(config: SearchMeshConfig): number {
+    return config.jinaApiKey?.trim() ? 5 : 1;
+  }
 
   isConfigured(_config: SearchMeshConfig): boolean {
     return true;
@@ -33,7 +37,7 @@ export class JinaFetchProvider implements FetchProvider {
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {
     const headers: Record<string, string> = {
       Accept: "application/json",
-      "User-Agent": USER_AGENT,
+      "User-Agent": DEFAULT_USER_AGENT,
     };
     if (ctx.config.jinaApiKey) {
       headers["Authorization"] = `Bearer ${ctx.config.jinaApiKey}`;
@@ -65,10 +69,7 @@ export class JinaFetchProvider implements FetchProvider {
     const finalUrl =
       readString(data, "finalUrl")?.trim() || readString(data, "url")?.trim() || input.url;
     const title = readString(data, "title")?.trim() ?? "";
-    const content =
-      input.format === "text"
-        ? markdownToPlainText(rawContent)
-        : normalizeWhitespace(rawContent);
+    const content = formatFetchContent(rawContent, input.format);
 
     return { url: input.url, finalUrl, title, content };
   }

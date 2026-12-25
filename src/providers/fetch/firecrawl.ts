@@ -15,7 +15,7 @@ import type {
   ProviderFetchResult,
   SearchMeshConfig,
 } from "../../core/types.js";
-import { markdownToPlainText, normalizeWhitespace } from "./text.js";
+import { formatFetchContent } from "./text.js";
 
 const FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape";
 
@@ -69,10 +69,7 @@ export class FirecrawlFetchProvider implements FetchProvider {
     const metadata = isPlainObject(data["metadata"]) ? data["metadata"] : undefined;
     const title = (metadata ? readString(metadata, "title") : undefined)?.trim() ?? "";
     const finalUrl = (metadata ? readString(metadata, "sourceURL") : undefined)?.trim() || input.url;
-    const content =
-      input.format === "text"
-        ? markdownToPlainText(rawMarkdown)
-        : normalizeWhitespace(rawMarkdown);
+    const content = formatFetchContent(rawMarkdown, input.format);
 
     return { url: input.url, finalUrl, title, content };
   }

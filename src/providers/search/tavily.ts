@@ -16,32 +16,10 @@ import type {
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
+import { parseHttpUrl } from "../../core/url.js";
+import { clampInt, normalizeFreshness } from "./shared.js";
 
 const TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search";
-const VALID_TIME_RANGES = new Set(["day", "week", "month", "year"]);
-
-function clampResults(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function createTavilySearchProvider(): SearchProvider {
   return {
@@ -58,7 +36,7 @@ export function createTavilySearchProvider(): SearchProvider {
         throw new ProviderError("missing_key", "tavily API key is not configured");
       }
 
-      const limit = clampResults(input.maxResults, 1, 20);
+      const limit = clampInt(input.maxResults, 1, 20);
       const body: Record<string, unknown> = {
         query: input.query,
         max_results: limit,
@@ -71,9 +49,9 @@ export function createTavilySearchProvider(): SearchProvider {
         body["exclude_domains"] = input.excludeDomains;
       }
 
-      const normalizedFreshness = input.freshness?.trim().toLowerCase();
-      if (normalizedFreshness !== undefined && VALID_TIME_RANGES.has(normalizedFreshness)) {
-        body["time_range"] = normalizedFreshness;
+      const timeRange = normalizeFreshness(input.freshness);
+      if (timeRange !== undefined) {
+        body["time_range"] = timeRange;
       }
 
       const response = await ctx.fetch(TAVILY_SEARCH_ENDPOINT, {

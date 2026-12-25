@@ -11,6 +11,8 @@ import {
 } from "../../src/core/types.js";
 import { createFetchProviders } from "../../src/providers/fetch/index.js";
 import { ReadabilityFetchProvider } from "../../src/providers/fetch/readability.js";
+import { formatFetchContent } from "../../src/providers/fetch/text.js";
+import { readJsonBody, readRequestUrl } from "./helpers.js";
 
 function createConfig(overrides: Partial<SearchMeshConfig> = {}): SearchMeshConfig {
   const secrets: string[] = [];
@@ -44,17 +46,6 @@ function createContext(
   };
 }
 
-function readJsonBody(init?: RequestInit): unknown {
-  if (typeof init?.body !== "string") {
-    throw new Error("Expected string JSON request body");
-  }
-  return JSON.parse(init.body) as unknown;
-}
-
-function readRequestUrl(input: RequestInfo | URL): string {
-  return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-}
-
 function getProvider(id: string) {
   const provider = createFetchProviders().find((item) => item.id === id);
   if (!provider) {
@@ -79,6 +70,16 @@ describe("createFetchProviders", () => {
       { id: "deepseek", kind: "fetch", costTier: "pay_per_use", defaultRateLimitQps: 5 },
       { id: "readability", kind: "fetch", costTier: "free_keyless", defaultRateLimitQps: 2 },
     ]);
+  });
+});
+
+describe("formatFetchContent", () => {
+  it("markdown 模式仅规范化空白，text 模式剥离 Markdown 标记", () => {
+    const raw = "# Title  \r\n\r\n\r\nSee [link](https://example.com) and **bold** `code`.   ";
+    expect(formatFetchContent(raw, "markdown")).toBe(
+      "# Title\n\nSee [link](https://example.com) and **bold** `code`.",
+    );
+    expect(formatFetchContent(raw, "text")).toBe("Title\n\nSee link and bold code.");
   });
 });
 
@@ -226,9 +227,12 @@ describe("FirecrawlFetchProvider", () => {
 });
 
 describe("JinaFetchProvider", () => {
-  it("无 Key 可用且不附带 Authorization，有 Key 时附带 Bearer 头", async () => {
+  it("无 Key 可用且不附带 Authorization，有 Key 时附带 Bearer 头并提升限额 QPS", async () => {
     const provider = getProvider("jina");
     expect(provider.isConfigured(createConfig())).toBe(true);
+    expect(provider.getRateLimitQps?.(createConfig())).toBe(1);
+    expect(provider.getRateLimitQps?.(createConfig({ jinaApiKey: "   " }))).toBe(1);
+    expect(provider.getRateLimitQps?.(createConfig({ jinaApiKey: "jina-key-999" }))).toBe(5);
 
     const seenAuth: (string | null)[] = [];
     const fetchStub = vi.fn<FetchLike>((input, init) => {

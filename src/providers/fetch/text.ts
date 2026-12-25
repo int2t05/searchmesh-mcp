@@ -27,3 +27,7 @@ export function markdownToPlainText(markdown: string): string {
 
   return normalizeWhitespace(cleaned);
 }
+
+export function formatFetchContent(raw: string, format: "markdown" | "text"): string {
+  return format === "text" ? markdownToPlainText(raw) : normalizeWhitespace(raw);
+}
