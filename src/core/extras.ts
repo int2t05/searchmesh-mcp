@@ -2,6 +2,7 @@
  * Provider 扩展选项规范化、原型污染防护与 extras 脱敏截断工具。
  */
 import { redactSecrets } from "./errors.js";
+import { isPlainObject } from "./http.js";
 import type { ProviderOptionsMap } from "./types.js";
 import { compareCodeUnits } from "./url.js";
 
@@ -11,18 +12,27 @@ export const DEFAULT_MAX_EXTRAS_STRING_LENGTH = 4_000;
 const TRUNCATION_FLAG_KEY = "extras_truncated";
 const FORBIDDEN_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function truncateString(text: string, maxLength: number): string {
-  if (maxLength <= 0) {
+export function truncateText(text: string, maxChars: number): string {
+  if (maxChars <= 0) {
     return "";
   }
-  if (text.length <= maxLength) {
+  if (text.length <= maxChars) {
     return text;
   }
-  return maxLength > 3 ? `${text.slice(0, maxLength - 3)}...` : text.slice(0, maxLength);
+  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
+}
+
+export function redactAndTruncate(
+  raw: string,
+  maxChars: number,
+  secrets: readonly string[],
+): string | undefined {
+  // 先脱敏再截断，避免密钥跨适配器截断边界泄露前缀。
+  const cleaned = redactSecrets(raw, secrets).trim();
+  if (cleaned.length === 0 || maxChars <= 0) {
+    return undefined;
+  }
+  return truncateText(cleaned, maxChars);
 }
 
 function shrinkString(text: string): string {
@@ -41,7 +51,7 @@ function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => (item === undefined ? null : canonicalizeValue(item)));
   }
-  if (isPlainRecord(value)) {
+  if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     const keys = Object.keys(value)
       .filter((key) => !FORBIDDEN_OPTION_KEYS.has(key))
@@ -111,7 +121,7 @@ function sanitizeValue(value: unknown, state: SanitizeState): unknown {
     const redacted = redactSecrets(value, state.secrets);
     if (redacted.length > state.maxStringLength) {
       state.truncated = true;
-      return truncateString(redacted, state.maxStringLength);
+      return truncateText(redacted, state.maxStringLength);
     }
     return redacted;
   }
@@ -188,7 +198,7 @@ function findLargestString(node: unknown, best: { slot: StringSlot | undefined }
     }
     return;
   }
-  if (isPlainRecord(node)) {
+  if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
       const entry = node[key];
       if (typeof entry === "string" && entry.length > 0) {
@@ -224,7 +234,7 @@ function findLongestArray(node: unknown, best: { slot: ArraySlot | undefined }):
     }
     return;
   }
-  if (isPlainRecord(node)) {
+  if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
       findLongestArray(node[key], best);
     }
@@ -265,7 +275,7 @@ export function sanitizeProviderExtras(
   };
 
   const sanitized = sanitizeValue(raw, state);
-  if (!isPlainRecord(sanitized) || Object.keys(sanitized).length === 0) {
+  if (!isPlainObject(sanitized) || Object.keys(sanitized).length === 0) {
     return undefined;
   }
 

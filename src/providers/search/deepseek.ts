@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { ProviderError } from "../../core/errors.js";
+import { redactAndTruncate, truncateText } from "../../core/extras.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -25,7 +26,6 @@ import {
   clampInt,
   readNonEmptyString,
   toFreshnessDateString,
-  truncateText,
 } from "./shared.js";
 
 const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
@@ -121,8 +121,11 @@ async function executeDeepseekSearch(
       continue;
     }
 
+    // DeepSeek 偶发返回空 title，仅在本适配器内回退到 site_name，保留全局空标题过滤不变量。
+    const title =
+      readNonEmptyString(rawItem, "title") ?? readNonEmptyString(rawItem, "site_name") ?? "";
     const item: ProviderSearchItem = {
-      title: readString(rawItem, "title")?.trim() ?? "",
+      title,
       url,
       snippet: extractSnippet(rawItem),
     };
@@ -140,14 +143,22 @@ async function executeDeepseekSearch(
     if (score !== undefined) {
       extra["rerank_score"] = score;
     }
-    const summary = readNonEmptyString(rawItem, "summary");
+    const rawSummary = readString(rawItem, "summary");
+    const summary =
+      rawSummary !== undefined
+        ? redactAndTruncate(rawSummary, DEEPSEEK_SUMMARY_MAX_CHARS, ctx.config.secrets)
+        : undefined;
     if (summary !== undefined) {
-      extra["summary"] = truncateText(summary, DEEPSEEK_SUMMARY_MAX_CHARS);
+      extra["summary"] = summary;
     }
     if (includeContent) {
-      const content = readNonEmptyString(rawItem, "content");
+      const rawContent = readString(rawItem, "content");
+      const content =
+        rawContent !== undefined
+          ? redactAndTruncate(rawContent, DEEPSEEK_CONTENT_MAX_CHARS, ctx.config.secrets)
+          : undefined;
       if (content !== undefined) {
-        extra["content"] = truncateText(content, DEEPSEEK_CONTENT_MAX_CHARS);
+        extra["content"] = content;
       }
     }
     if (Object.keys(extra).length > 0) {

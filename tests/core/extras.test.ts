@@ -4,7 +4,9 @@ import {
   DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
   canonicalizeProviderOptions,
   findForbiddenOptionKey,
+  redactAndTruncate,
   sanitizeProviderExtras,
+  truncateText,
 } from "../../src/core/extras.js";
 
 describe("extras helpers", () => {
@@ -139,5 +141,36 @@ describe("extras helpers", () => {
     expect(sanitizeProviderExtras({ a: "1234567890123456789012345" }, [], 10)).toBeUndefined();
     expect(sanitizeProviderExtras({ a: "12345" }, [], 0)).toBeUndefined();
     expect(sanitizeProviderExtras({ a: "12345" }, [], 3)).toBeUndefined();
+  });
+
+  it("sanitizeProviderExtras 在默认字符截断边界前完成脱敏，避免泄露密钥前缀", () => {
+    const secret = "sk-boundary-secret-987654321";
+    const prefixLen = DEFAULT_MAX_EXTRAS_STRING_LENGTH - 10;
+    const raw = `${"p".repeat(prefixLen)}${secret}${"z".repeat(40)}`;
+
+    const sanitized = sanitizeProviderExtras({ summary: raw }, [secret]);
+    expect(sanitized).toBeDefined();
+    expect(sanitized?.["extras_truncated"]).toBe(true);
+    const summary = sanitized?.["summary"] as string;
+    expect(summary.length).toBeLessThanOrEqual(DEFAULT_MAX_EXTRAS_STRING_LENGTH);
+    expect(summary).not.toContain("sk-boun");
+    expect(summary).toContain("[REDACT");
+  });
+
+  it("truncateText 与 redactAndTruncate 正确处理小上限、空白与跨边界脱敏", () => {
+    expect(truncateText("abcdef", 0)).toBe("");
+    expect(truncateText("abcdef", -3)).toBe("");
+    expect(truncateText("abcdef", 2)).toBe("ab");
+    expect(truncateText("abcdef", 3)).toBe("abc");
+    expect(truncateText("abcdef", 4)).toBe("a...");
+    expect(truncateText("abc", 3)).toBe("abc");
+
+    const secret = "sk-adapter-boundary-12345";
+    expect(redactAndTruncate("   ", 20, [secret])).toBeUndefined();
+    expect(redactAndTruncate("hello", 0, [secret])).toBeUndefined();
+    expect(redactAndTruncate("  hello world  ", 3, [secret])).toBe("hel");
+    const redacted = redactAndTruncate(`${"x".repeat(15)}${secret}tail`, 25, [secret]);
+    expect(redacted).toBe(`${"x".repeat(15)}[REDACT...`);
+    expect(redacted).not.toContain("sk-");
   });
 });

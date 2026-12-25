@@ -2,7 +2,8 @@
  * Jina Reader Fetch Provider 适配器（免 Key 可低频调用，配置 Key 时附加鉴权头）。
  */
 import { z } from "zod";
-import { ProviderError, redactSecrets } from "../../core/errors.js";
+import { ProviderError } from "../../core/errors.js";
+import { redactAndTruncate } from "../../core/extras.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -44,7 +45,7 @@ function headerSafeString(minLen: number, maxLen: number) {
     .max(maxLen);
 }
 
-export const JINA_FETCH_OPTIONS_SCHEMA = z
+const JINA_FETCH_OPTIONS_SCHEMA = z
   .object({
     return_format: z.enum(JINA_RETURN_FORMATS).optional(),
     engine: z.enum(JINA_ENGINES).optional(),
@@ -62,22 +63,6 @@ export const JINA_FETCH_OPTIONS_SCHEMA = z
   .strict();
 
 type JinaFetchOptions = z.infer<typeof JINA_FETCH_OPTIONS_SCHEMA>;
-
-function redactAndTruncate(
-  raw: string,
-  maxChars: number,
-  secrets: readonly string[],
-): string | undefined {
-  // 先脱敏再截断，避免密钥跨适配器截断边界泄露前缀。
-  const cleaned = redactSecrets(raw, secrets).trim();
-  if (cleaned.length === 0) {
-    return undefined;
-  }
-  if (cleaned.length <= maxChars) {
-    return cleaned;
-  }
-  return `${cleaned.slice(0, maxChars - 3)}...`;
-}
 
 function applyOptionHeaders(headers: Record<string, string>, opts: JinaFetchOptions): void {
   if (opts.return_format !== undefined) {

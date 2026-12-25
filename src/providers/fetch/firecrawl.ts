@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { ProviderError, redactSecrets } from "../../core/errors.js";
+import { redactAndTruncate } from "../../core/extras.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -37,7 +38,7 @@ const FIRECRAWL_LOCATION_SCHEMA = z
   })
   .strict();
 
-export const FIRECRAWL_FETCH_OPTIONS_SCHEMA = z
+const FIRECRAWL_FETCH_OPTIONS_SCHEMA = z
   .object({
     formats: z.array(z.enum(FIRECRAWL_FORMATS)).min(1).max(5).optional(),
     only_main_content: z.boolean().optional(),
@@ -54,22 +55,6 @@ export const FIRECRAWL_FETCH_OPTIONS_SCHEMA = z
   .strict();
 
 type FirecrawlFetchOptions = z.infer<typeof FIRECRAWL_FETCH_OPTIONS_SCHEMA>;
-
-function redactAndTruncate(
-  raw: string,
-  maxChars: number,
-  secrets: readonly string[],
-): string | undefined {
-  // 先脱敏再截断，避免密钥跨适配器截断边界泄露前缀。
-  const cleaned = redactSecrets(raw, secrets).trim();
-  if (cleaned.length === 0) {
-    return undefined;
-  }
-  if (cleaned.length <= maxChars) {
-    return cleaned;
-  }
-  return `${cleaned.slice(0, maxChars - 3)}...`;
-}
 
 function readBoundedField(
   obj: Record<string, unknown>,

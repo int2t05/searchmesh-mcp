@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { ProviderError } from "../../core/errors.js";
+import { redactAndTruncate, truncateText } from "../../core/extras.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -26,7 +27,6 @@ import {
   isValidIsoDateOrDateTime,
   readNonEmptyString,
   toFreshnessStartDate,
-  truncateText,
 } from "./shared.js";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
@@ -120,7 +120,10 @@ function extractSnippet(item: Record<string, unknown>, highlights: readonly stri
   return "";
 }
 
-function extractGroundingCitations(raw: unknown): Array<Record<string, string>> | undefined {
+function extractGroundingCitations(
+  raw: unknown,
+  secrets: readonly string[],
+): Array<Record<string, string>> | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
@@ -134,9 +137,13 @@ function extractGroundingCitations(raw: unknown): Array<Record<string, string>> 
       continue;
     }
     const citation: Record<string, string> = { url };
-    const title = readNonEmptyString(entry, "title");
+    const rawTitle = readString(entry, "title");
+    const title =
+      rawTitle !== undefined
+        ? redactAndTruncate(rawTitle, EXA_CITATION_TITLE_MAX_CHARS, secrets)
+        : undefined;
     if (title !== undefined) {
-      citation["title"] = truncateText(title, EXA_CITATION_TITLE_MAX_CHARS);
+      citation["title"] = title;
     }
     citations.push(citation);
     if (citations.length >= EXA_MAX_CITATIONS_PER_GROUNDING) {
@@ -146,14 +153,21 @@ function extractGroundingCitations(raw: unknown): Array<Record<string, string>> 
   return citations.length > 0 ? citations : undefined;
 }
 
-function extractExaOutput(raw: unknown): Record<string, unknown> | undefined {
+function extractExaOutput(
+  raw: unknown,
+  secrets: readonly string[],
+): Record<string, unknown> | undefined {
   if (!isPlainObject(raw)) {
     return undefined;
   }
   const output: Record<string, unknown> = {};
-  const content = readNonEmptyString(raw, "content");
+  const rawContent = readString(raw, "content");
+  const content =
+    rawContent !== undefined
+      ? redactAndTruncate(rawContent, EXA_OUTPUT_CONTENT_MAX_CHARS, secrets)
+      : undefined;
   if (content !== undefined) {
-    output["content"] = truncateText(content, EXA_OUTPUT_CONTENT_MAX_CHARS);
+    output["content"] = content;
   }
   if (Array.isArray(raw["grounding"])) {
     const grounding: Array<Record<string, unknown>> = [];
@@ -162,15 +176,23 @@ function extractExaOutput(raw: unknown): Record<string, unknown> | undefined {
         continue;
       }
       const item: Record<string, unknown> = {};
-      const field = readNonEmptyString(entry, "field");
+      const rawField = readString(entry, "field");
+      const field =
+        rawField !== undefined
+          ? redactAndTruncate(rawField, EXA_FIELD_NAME_MAX_CHARS, secrets)
+          : undefined;
       if (field !== undefined) {
-        item["field"] = truncateText(field, EXA_FIELD_NAME_MAX_CHARS);
+        item["field"] = field;
       }
-      const confidence = readNonEmptyString(entry, "confidence");
+      const rawConfidence = readString(entry, "confidence");
+      const confidence =
+        rawConfidence !== undefined
+          ? redactAndTruncate(rawConfidence, EXA_CONFIDENCE_MAX_CHARS, secrets)
+          : undefined;
       if (confidence !== undefined) {
-        item["confidence"] = truncateText(confidence, EXA_CONFIDENCE_MAX_CHARS);
+        item["confidence"] = confidence;
       }
-      const citations = extractGroundingCitations(entry["citations"]);
+      const citations = extractGroundingCitations(entry["citations"], secrets);
       if (citations !== undefined) {
         item["citations"] = citations;
       }
@@ -212,25 +234,45 @@ function extractItemExtras(
   url: string,
   highlights: readonly string[] | undefined,
   includeText: boolean,
+  secrets: readonly string[],
 ): Record<string, unknown> | undefined {
   const extra: Record<string, unknown> = {};
-  const author = readNonEmptyString(rawItem, "author");
+  const rawAuthor = readString(rawItem, "author");
+  const author =
+    rawAuthor !== undefined
+      ? redactAndTruncate(rawAuthor, EXA_AUTHOR_MAX_CHARS, secrets)
+      : undefined;
   if (author !== undefined) {
-    extra["author"] = truncateText(author, EXA_AUTHOR_MAX_CHARS);
+    extra["author"] = author;
   }
-  const summary = readNonEmptyString(rawItem, "summary");
+  const rawSummary = readString(rawItem, "summary");
+  const summary =
+    rawSummary !== undefined
+      ? redactAndTruncate(rawSummary, EXA_SUMMARY_MAX_CHARS, secrets)
+      : undefined;
   if (summary !== undefined) {
-    extra["summary"] = truncateText(summary, EXA_SUMMARY_MAX_CHARS);
+    extra["summary"] = summary;
   }
   if (highlights !== undefined) {
-    extra["highlights"] = highlights
-      .slice(0, EXA_MAX_HIGHLIGHTS_PER_ITEM)
-      .map((entry) => truncateText(entry, EXA_HIGHLIGHT_EXTRA_MAX_CHARS));
+    const redactedHighlights: string[] = [];
+    for (const entry of highlights.slice(0, EXA_MAX_HIGHLIGHTS_PER_ITEM)) {
+      const cleaned = redactAndTruncate(entry, EXA_HIGHLIGHT_EXTRA_MAX_CHARS, secrets);
+      if (cleaned !== undefined) {
+        redactedHighlights.push(cleaned);
+      }
+    }
+    if (redactedHighlights.length > 0) {
+      extra["highlights"] = redactedHighlights;
+    }
   }
   if (includeText) {
-    const text = readNonEmptyString(rawItem, "text");
+    const rawText = readString(rawItem, "text");
+    const text =
+      rawText !== undefined
+        ? redactAndTruncate(rawText, EXA_TEXT_EXTRA_MAX_CHARS, secrets)
+        : undefined;
     if (text !== undefined) {
-      extra["text"] = truncateText(text, EXA_TEXT_EXTRA_MAX_CHARS);
+      extra["text"] = text;
     }
   }
   if (Object.keys(extra).length === 0) {
@@ -330,7 +372,7 @@ async function executeExaSearch(
     }
     items.push(item);
 
-    const extra = extractItemExtras(rawItem, url, highlights, includeText);
+    const extra = extractItemExtras(rawItem, url, highlights, includeText, ctx.config.secrets);
     if (extra !== undefined) {
       itemExtras.push(extra);
     }
@@ -341,15 +383,19 @@ async function executeExaSearch(
   }
 
   const extras: Record<string, unknown> = {};
-  const requestId = readNonEmptyString(payload, "requestId");
+  const rawRequestId = readString(payload, "requestId");
+  const requestId =
+    rawRequestId !== undefined
+      ? redactAndTruncate(rawRequestId, EXA_REQUEST_ID_MAX_CHARS, ctx.config.secrets)
+      : undefined;
   if (requestId !== undefined) {
-    extras["request_id"] = truncateText(requestId, EXA_REQUEST_ID_MAX_CHARS);
+    extras["request_id"] = requestId;
   }
   const searchTimeMs = readNumber(payload, "searchTime");
   if (searchTimeMs !== undefined) {
     extras["search_time_ms"] = searchTimeMs;
   }
-  const output = extractExaOutput(payload["output"]);
+  const output = extractExaOutput(payload["output"], ctx.config.secrets);
   if (output !== undefined) {
     extras["output"] = output;
   }

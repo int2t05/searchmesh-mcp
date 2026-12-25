@@ -10,7 +10,7 @@ import {
   sanitizeProviderExtras,
 } from "./extras.js";
 import { fuseSearchResults } from "./fusion.js";
-import { createTimeoutSignal } from "./http.js";
+import { createTimeoutSignal, isPlainObject, readString } from "./http.js";
 import type { ProviderRegistry } from "./registry.js";
 import {
   CircuitBreaker,
@@ -64,6 +64,7 @@ interface SearchBatchOutcome {
   provider: string;
   items: ProviderSearchItem[];
   extras?: Record<string, unknown>;
+  maxExtrasBytes: number;
 }
 
 interface SearchFailureOutcome {
@@ -235,8 +236,46 @@ function cloneCapabilities(
   return Object.keys(cloned).length > 0 ? cloned : undefined;
 }
 
-function cloneProviderExtrasMap(extras: ProviderExtrasMap): ProviderExtrasMap {
-  return structuredClone(extras);
+function implicitProviderOrder(
+  normalizedProviders: readonly string[] | undefined,
+  validatedOptions: ProviderOptionsMap | undefined,
+): string[] {
+  return normalizedProviders === undefined && validatedOptions !== undefined
+    ? Object.keys(validatedOptions)
+    : [];
+}
+
+function filterExtrasByUrls(
+  extras: Record<string, unknown>,
+  survivingUrls: ReadonlySet<string>,
+): Record<string, unknown> | undefined {
+  const rawItems = extras["items"];
+  if (!Array.isArray(rawItems)) {
+    return extras;
+  }
+  if (
+    rawItems.length > 0 &&
+    !rawItems.every((entry) => isPlainObject(entry) && typeof entry["url"] === "string")
+  ) {
+    return extras;
+  }
+
+  const keptItems = rawItems.filter((entry) => {
+    const url = isPlainObject(entry) ? readString(entry, "url") : undefined;
+    return url !== undefined && survivingUrls.has(normalizeUrl(url));
+  });
+
+  if (keptItems.length === rawItems.length && rawItems.length > 0) {
+    return extras;
+  }
+
+  const next: Record<string, unknown> = { ...extras };
+  if (keptItems.length > 0) {
+    next["items"] = keptItems;
+  } else {
+    delete next["items"];
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
 }
 
 function buildSearchCacheKey(
@@ -252,6 +291,7 @@ function buildSearchCacheKey(
     normalizeDomainsForKey(input.includeDomains),
     normalizeDomainsForKey(input.excludeDomains),
     normalizedProviders ?? [],
+    implicitProviderOrder(normalizedProviders, validatedOptions),
     canonicalizeProviderOptions(validatedOptions),
   ])}`;
 }
@@ -267,6 +307,7 @@ function buildFetchCacheKey(
     input.maxChars,
     input.mode,
     normalizedProviders ?? [],
+    implicitProviderOrder(normalizedProviders, validatedOptions),
     canonicalizeProviderOptions(validatedOptions),
   ])}`;
 }
@@ -279,7 +320,7 @@ function cloneSearchOutput(output: SearchOutput, cacheHit: boolean): SearchOutpu
     cacheHit,
   };
   if (output.providerExtras !== undefined) {
-    cloned.providerExtras = cloneProviderExtrasMap(output.providerExtras);
+    cloned.providerExtras = structuredClone(output.providerExtras);
   }
   return cloned;
 }
@@ -292,7 +333,7 @@ function cloneFetchOutput(output: FetchOutput, cacheHit: boolean): FetchOutput {
     cacheHit,
   };
   if (output.providerExtras !== undefined) {
-    cloned.providerExtras = cloneProviderExtrasMap(output.providerExtras);
+    cloned.providerExtras = structuredClone(output.providerExtras);
   }
   return cloned;
 }
@@ -639,14 +680,20 @@ export class SearchMesh {
       }
       if (outcome.ok) {
         const sliced = outcome.items.slice(0, input.maxResults);
+        const survivingUrls = new Set(sliced.map((item) => normalizeUrl(item.url)));
         const output: SearchOutput = {
           results: sliced.map((item) => toSearchResultItem(item, provider.id)),
           usedProviders: [provider.id],
           degraded,
           cacheHit: false,
         };
-        if (outcome.extras !== undefined) {
-          output.providerExtras = { [provider.id]: outcome.extras };
+        const finalizedExtras = this.finalizeSearchProviderExtras(
+          outcome.extras,
+          survivingUrls,
+          outcome.maxExtrasBytes,
+        );
+        if (finalizedExtras !== undefined) {
+          output.providerExtras = { [provider.id]: finalizedExtras };
         }
         return output;
       }
@@ -737,16 +784,38 @@ export class SearchMesh {
       degraded,
       cacheHit: false,
     };
+    const survivingUrls = new Set(results.map((item) => normalizeUrl(item.url)));
     const providerExtras: ProviderExtrasMap = {};
     for (const batch of successful) {
-      if (batch.extras !== undefined) {
-        providerExtras[batch.provider] = batch.extras;
+      const finalizedExtras = this.finalizeSearchProviderExtras(
+        batch.extras,
+        survivingUrls,
+        batch.maxExtrasBytes,
+      );
+      if (finalizedExtras !== undefined) {
+        providerExtras[batch.provider] = finalizedExtras;
       }
     }
     if (Object.keys(providerExtras).length > 0) {
       output.providerExtras = providerExtras;
     }
     return output;
+  }
+
+  private finalizeSearchProviderExtras(
+    extras: Record<string, unknown> | undefined,
+    survivingUrls: ReadonlySet<string>,
+    maxExtrasBytes: number,
+  ): Record<string, unknown> | undefined {
+    if (extras === undefined) {
+      return undefined;
+    }
+    // 先按最终存活 URL 对齐再脱敏截断，避免丢弃项占用字节预算或误触 extras_truncated。
+    const aligned = filterExtrasByUrls(extras, survivingUrls);
+    if (aligned === undefined) {
+      return undefined;
+    }
+    return sanitizeProviderExtras(aligned, this.config.secrets, maxExtrasBytes);
   }
 
   private async invokeSearchProvider(
@@ -775,16 +844,10 @@ export class SearchMesh {
         order,
         provider: provider.id,
         items: filtered,
+        maxExtrasBytes: provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
       };
       if (batch.extras !== undefined) {
-        const sanitized = sanitizeProviderExtras(
-          batch.extras,
-          this.config.secrets,
-          provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
-        );
-        if (sanitized !== undefined) {
-          outcome.extras = sanitized;
-        }
+        outcome.extras = batch.extras;
       }
       return outcome;
     } catch (err) {

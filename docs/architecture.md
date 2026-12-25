@@ -35,9 +35,9 @@ flowchart LR
 - **渠道限定与隐式置顶**：显式传入 `providers` 时先做 trim / 小写 / 去重，未知 ID 直接校验失败，仅按该顺序执行；未传 `providers` 但传入 `provider_options.<id>` 时，按声明顺序将对应 **Provider** 提到队首，其余默认源继续作为 fallback。
 - **成本护栏优先**：`mode: "free"` 优先级高于 `providers` 与 `provider_options`，`pay_per_use` 源仍以 `skipped_paid` 跳过。
 - **强类型校验与防污染**：`provider_options` 为 strict 对象，拒绝未知 **Provider** ID、未声明 `optionsSchema` 的源、未知嵌套键以及 `__proto__` / `constructor` / `prototype`。
-- **缓存隔离**：搜索与抓取缓存键同时纳入归一化后的 `providers`（区分省略与显式传入）和递归键排序、剔除 `undefined` 的规范化 `provider_options`，保证默认调用与带选项调用互不串缓存，仅键序不同的等价选项复用缓存。
-- **脱敏与体积上限**：`provider_extras` 经各适配器白名单窄化后，在核心层统一按先脱敏再截断（单字符串上限 `4000` 字符）与单 **Provider** UTF-8 JSON 字节上限（`16384` bytes）收敛；触发截断时附加 `extras_truncated: true`（依次缩减最长字符串、最长数组、最大顶层键）；无有效内容时省略 `provider_extras` 字段。
-- **默认平衡档**：默认开启高信噪比、低成本的特色输出（如 Exa `highlights`、Tavily `search_depth: "basic"`、DeepSeek Search 内置 `summary`、Firecrawl 与 Jina 元数据），关闭高成本或高噪音载荷（如 `summary`/`text`、`advanced`、`raw_content`、`need_content`、`html`/`rawHtml`）。
+- **缓存隔离**：搜索与抓取缓存键同时纳入归一化后的 `providers`（区分省略与显式传入）、未传 `providers` 时 `provider_options` 的顶层声明顺序，以及递归键排序、剔除 `undefined` 的规范化 `provider_options`，保证默认调用、不同置顶顺序与不同选项互不串缓存，仅内部键序不同的等价选项复用缓存。
+- **脱敏与体积上限**：`provider_extras` 经各适配器白名单窄化（并先脱敏再按字段截断）后，核心层按过滤/切片后的最终 `results` 归一化 URL 对齐 `provider_extras.<id>.items`（丢弃未入围项；`items` 为空时移除该键，渠道或全体均无有效内容时省略），再统一执行先脱敏再截断（单字符串上限 `4000` 字符）与单 **Provider** UTF-8 JSON 字节上限（默认 `16384` bytes，适配器可通过 `maxExtrasBytes` 覆盖）；触发截断时附加 `extras_truncated: true`（依次缩减最长字符串、最长数组、最大顶层键）。
+- **默认平衡档**：默认开启高信噪比、低成本的特色输出（如 Exa `highlights`、Tavily `search_depth: "basic"`、DeepSeek Search 内置 `summary`、Firecrawl 与 Jina 元数据），关闭高成本或高噪音载荷（如 Exa `summary`/`text`、`advanced`、`raw_content`、`need_content`、`html`/`rawHtml`）。
 
 | 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
 | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ flowchart LR
 
 ## 模块与窄接口（Seam）
 
-- **`SearchProvider` / `FetchProvider`**：统一扩展契约。每个适配器声明静态元数据（`id`、`kind`、`costTier`、默认 `rateLimitQps`、`isConfigured(config)`）与单一执行方法（`search(input, ctx)` / `fetch(input, ctx)`），接收注入的 `fetch` 与 `AbortSignal` 以保持可测。
+- **`SearchProvider` / `FetchProvider`**：统一扩展契约。每个适配器声明静态元数据（`id`、`kind`、`costTier`、默认 `rateLimitQps`、`isConfigured(config)`，以及可选的 `optionsSchema`、`capabilities`、`maxExtrasBytes`）与执行方法（`search(input, ctx)` 及可选的 `searchWithExtras(input, ctx)` / `fetch(input, ctx)`），接收注入的 `fetch` 与 `AbortSignal` 以保持可测。
 - **`ProviderRegistry`**：按 `id` 注册内置适配器，并按配置顺序输出候选列表。新增内置 **Provider** 只需新增实现文件并在注册表登记，不改动路由器或工具壳。
 - **`Router`**：负责 `fallback` / `fuse` / `free` 执行编排：
   - `fallback`：跳过未配置、处于 `Circuit Breaker` 开启态、限流不可用或 `free` 模式下属 `pay_per_use` 的 **Provider**，按顺序串行执行，遇报错/超时/空结果记录 `Degradation Reason` 并继续下一个。

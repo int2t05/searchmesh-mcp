@@ -437,6 +437,66 @@ describe("exa thick search adapter", () => {
     expect(grounding).toHaveLength(10);
     expect(grounding[0]?.["citations"] as unknown[]).toHaveLength(5);
   });
+
+  it("redacts secrets before truncating every exa extras string field", async () => {
+    const secret = "exa-boundary-secret-123456789";
+    const straddle = (maxChars: number): string =>
+      `${"a".repeat(maxChars - 10)}${secret}${"z".repeat(20)}`;
+
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          requestId: straddle(128),
+          output: {
+            content: straddle(2000),
+            grounding: [
+              {
+                field: straddle(128),
+                confidence: straddle(64),
+                citations: [{ url: "https://cite.example.com/1", title: straddle(200) }],
+              },
+            ],
+          },
+          results: [
+            {
+              title: "Secret Boundary",
+              url: "https://example.com/secret",
+              author: straddle(200),
+              summary: straddle(1000),
+              highlights: [straddle(500)],
+              text: straddle(2000),
+            },
+          ],
+        }),
+      ),
+    );
+
+    const batch = await createExaSearchProvider().searchWithExtras!(
+      { query: "secret boundary", maxResults: 5, options: { summary: true, text: true } },
+      makeContext(fetchMock, { EXA_API_KEY: secret }),
+    );
+    const extras = batch.extras as Record<string, unknown>;
+    const output = extras["output"] as Record<string, unknown>;
+    const grounding = (output["grounding"] as Array<Record<string, unknown>>)[0]!;
+    const citation = (grounding["citations"] as Array<Record<string, unknown>>)[0]!;
+    const item = (extras["items"] as Array<Record<string, unknown>>)[0]!;
+    const fields = [
+      extras["request_id"],
+      output["content"],
+      grounding["field"],
+      grounding["confidence"],
+      citation["title"],
+      item["author"],
+      item["summary"],
+      (item["highlights"] as string[])[0],
+      item["text"],
+    ];
+    for (const field of fields) {
+      expect(typeof field).toBe("string");
+      expect(field).not.toContain("exa-bou");
+      expect(field).toContain("[REDACT");
+    }
+  });
 });
 
 describe("tavily thick search adapter", () => {
@@ -597,6 +657,53 @@ describe("tavily thick search adapter", () => {
     expect("time_range" in sparseBody).toBe(false);
     expect(sparseBatch.extras).toBeUndefined();
   });
+
+  it("redacts secrets before truncating every tavily extras string field", async () => {
+    const secret = "tvly-boundary-secret-123456789";
+    const straddle = (maxChars: number): string =>
+      `${"t".repeat(maxChars - 10)}${secret}${"z".repeat(20)}`;
+
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          answer: straddle(2000),
+          follow_up_questions: [straddle(300)],
+          images: [{ url: "https://img.example.com/s.png", description: straddle(300) }],
+          results: [
+            {
+              title: "Tavily Secret",
+              url: "https://example.com/tv-secret",
+              content: "snippet",
+              raw_content: straddle(2000),
+            },
+          ],
+        }),
+      ),
+    );
+
+    const batch = await createTavilySearchProvider().searchWithExtras!(
+      {
+        query: "secret tavily",
+        maxResults: 5,
+        options: { include_answer: true, include_raw_content: "markdown", include_images: true },
+      },
+      makeContext(fetchMock, { TAVILY_API_KEY: secret }),
+    );
+    const extras = batch.extras as Record<string, unknown>;
+    const image = (extras["images"] as Array<Record<string, unknown>>)[0]!;
+    const item = (extras["items"] as Array<Record<string, unknown>>)[0]!;
+    const fields = [
+      extras["answer"],
+      (extras["follow_up_questions"] as string[])[0],
+      image["description"],
+      item["raw_content"],
+    ];
+    for (const field of fields) {
+      expect(typeof field).toBe("string");
+      expect(field).not.toContain("tvly-bo");
+      expect(field).toContain("[REDACT");
+    }
+  });
 });
 
 describe("deepseek thick search adapter", () => {
@@ -677,6 +784,116 @@ describe("deepseek thick search adapter", () => {
 
     expect(provider.optionsSchema?.safeParse({ unknown_opt: true }).success).toBe(false);
     expect(provider.optionsSchema?.safeParse({ ori_question: "   " }).success).toBe(false);
+  });
+
+  it("redacts secrets before truncating deepseek summary and content extras", async () => {
+    const secret = "ds-boundary-secret-123456789";
+    const straddle = (maxChars: number): string =>
+      `${"d".repeat(maxChars - 10)}${secret}${"z".repeat(20)}`;
+
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "DS Secret",
+              url: "https://ds.example.com/secret",
+              snippet: "snippet",
+              summary: straddle(1000),
+              content: straddle(2000),
+            },
+          ],
+        }),
+      ),
+    );
+
+    const batch = await createDeepseekSearchProvider().searchWithExtras!(
+      { query: "secret ds", maxResults: 5, options: { need_content: true } },
+      makeContext(fetchMock, { DEEPSEEK_API_KEY: secret }),
+    );
+    const item = (batch.extras?.["items"] as Array<Record<string, unknown>>)[0]!;
+    for (const field of [item["summary"], item["content"]]) {
+      expect(typeof field).toBe("string");
+      expect(field).not.toContain("ds-boun");
+      expect(field).toContain("[REDACT");
+    }
+  });
+
+  it("falls back empty title to site_name and drops hits where both are empty", async () => {
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "   ",
+              site_name: "Model Context Protocol",
+              url: "https://ds.example.com/with-site-name",
+              snippet: "s1",
+              summary: "kept summary",
+            },
+            {
+              title: "",
+              site_name: "   ",
+              url: "https://ds.example.com/both-empty",
+              snippet: "s2",
+              summary: "dropped summary",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const client = await connectDefaultMcp({ DEEPSEEK_API_KEY: "ds-secret" }, fetchMock);
+    const res = parseToolJson<{
+      results: Array<{ title: string; url: string }>;
+      provider_extras?: Record<string, Record<string, unknown>>;
+    }>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "mcp spec", providers: ["deepseek"] },
+      }),
+    );
+
+    expect(res.isError).toBe(false);
+    expect(res.payload.results).toHaveLength(1);
+    expect(res.payload.results[0]?.title).toBe("Model Context Protocol");
+    expect(res.payload.results[0]?.url).toBe("https://ds.example.com/with-site-name");
+    expect(res.payload.provider_extras?.["deepseek"]).toEqual({
+      items: [{ url: "https://ds.example.com/with-site-name", summary: "kept summary" }],
+    });
+
+    const onlyEmptyFetch = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "  ",
+              site_name: "",
+              url: "https://ds.example.com/empty-only",
+              snippet: "s",
+              summary: "must drop",
+            },
+          ],
+        }),
+      ),
+    );
+    const emptyClient = await connectDefaultMcp({ DEEPSEEK_API_KEY: "ds-secret" }, onlyEmptyFetch);
+    const emptyRes = parseToolJson<{
+      results: unknown[];
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+      provider_extras?: Record<string, unknown>;
+    }>(
+      await emptyClient.callTool({
+        name: "web_search",
+        arguments: { query: "only empty", providers: ["deepseek"] },
+      }),
+    );
+    expect(emptyRes.isError).toBe(true);
+    expect(emptyRes.payload.results).toEqual([]);
+    expect(emptyRes.payload.used_providers).toEqual([]);
+    expect(emptyRes.payload.degraded).toEqual([{ provider: "deepseek", reason: "empty_results" }]);
+    expect("provider_extras" in emptyRes.payload).toBe(false);
   });
 });
 

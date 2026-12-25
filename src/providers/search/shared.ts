@@ -4,6 +4,8 @@
 import { FRESHNESS_VALUES, type Freshness } from "../../core/types.js";
 import { normalizeDomainPattern } from "../../core/url.js";
 
+export { truncateText } from "../../core/extras.js";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VALID_FRESHNESS: ReadonlySet<string> = new Set(FRESHNESS_VALUES);
 const SAFE_DOMAIN_PATTERN =
@@ -16,7 +18,7 @@ const FRESHNESS_DAYS: Readonly<Record<Freshness, number>> = {
   year: 365,
 };
 
-const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+export const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATETIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))?$/;
 
@@ -30,11 +32,11 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
 }
 
 export function isValidIsoDate(value: string): boolean {
-  const match = ISO_DATE_PATTERN.exec(value);
-  if (match === null) {
+  if (!ISO_DATE_PATTERN.test(value)) {
     return false;
   }
-  return isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]));
+  const [year, month, day] = value.split("-");
+  return isValidCalendarDate(Number(year), Number(month), Number(day));
 }
 
 export function isValidIsoDateOrDateTime(value: string): boolean {
@@ -81,16 +83,6 @@ export function normalizeLimit(value: number, fallback = 5): number {
     return fallback;
   }
   return Math.max(1, Math.trunc(value));
-}
-
-export function truncateText(text: string, maxChars: number): string {
-  if (maxChars <= 0) {
-    return "";
-  }
-  if (text.length <= maxChars) {
-    return text;
-  }
-  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
 }
 
 export function normalizeFreshness(freshness: Freshness | undefined): Freshness | undefined {

@@ -52,7 +52,7 @@
 
 ## 渠道限定与命名空间扩展
 
-`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、脱敏与体积截断（单源上限 `16384` bytes）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
+`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、先脱敏再截断（单字符串上限 `4000` 字符、单源上限 `16384` bytes；超限时附加 `extras_truncated: true`）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
 
 - 未传 `providers` 但指定 `provider_options.<id>` 时，对应渠道自动提到本次尝试队首，其余默认源继续作为 fallback。
 - `mode: "free"` 成本护栏优先级高于 `providers` 与 `provider_options`，按量计费源仍按 `skipped_paid` 跳过。
@@ -89,7 +89,7 @@
 | Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date` | `request_id`、`search_time_ms`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
 | Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（按需 `raw_content`、`favicon`） |
 | Search · `deepseek` | `summary` | `ori_question`、`localization`、`need_content` | `items`（`rerank_score`、`summary`，按需 `content`） |
-| Fetch · `firecrawl` | `formats:markdown`、`metadata` | `formats`、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`、`max_age`、`mobile`、`proxy`、`location`、`remove_base64_images`、`block_ads` | `metadata`；按请求 `formats` 返回 `html`、`raw_html`、`links`、`summary` |
+| Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`、`max_age`、`mobile`、`proxy`、`location`、`remove_base64_images`、`block_ads` | `metadata`；按请求 `formats` 返回 `html`、`raw_html`、`links`、`summary` |
 | Fetch · `jina` | `metadata` | `return_format`、`engine`、`target_selector`、`remove_selector`、`wait_for_selector`、`with_links_summary`、`with_images_summary`、`with_generated_alt`、`retain_images`、`cache_tolerance`、`no_cache`、`timeout` | `description`、`published_time`、`usage`；仅在 `return_format: "html"` 时返回 `html` |
 
 `brave`、`searxng`、`duckduckgo`、`readability` 与 `deepseek` Fetch 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
@@ -118,6 +118,13 @@ npm run check:audit
 ```
 
 `npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识、版本与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/`、`tests/` 与 `vitest.config.ts`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio`、CJS `linkedom`、代理与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单、运行时依赖边界与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
+
+## 真实渠道冒烟验证（可选）
+
+`npm run verify` 默认不访问外网；本地完成构建后，可通过环境变量驱动 `dist/index.js` 的 MCP `stdio` 接口对 5 个支持扩展的渠道做低频冒烟（无需把密钥写入代码或命令参数）：
+
+- Search（按需设置 `EXA_API_KEY`、`TAVILY_API_KEY`、`DEEPSEEK_API_KEY`）：分别调用 `web_search` 并传入 `providers: ["exa"]` / `["tavily"]` / `["deepseek"]`（建议 `max_results: 1`），确认 `used_providers`、`results` 与按需返回的 `provider_extras.<id>`。
+- Fetch（`FIRECRAWL_API_KEY` 启用 `firecrawl`；`jina` 支持免 Key 低频调用或设置 `JINA_API_KEY`）：分别调用 `web_fetch` 并传入 `providers: ["firecrawl"]` / `["jina"]`，确认主正文契约与元数据/格式扩展字段，且输出不含任何凭证。
 
 ## 协作文档
 

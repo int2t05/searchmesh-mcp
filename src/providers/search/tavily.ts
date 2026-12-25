@@ -3,6 +3,7 @@
  */
 import { z } from "zod";
 import { ProviderError } from "../../core/errors.js";
+import { redactAndTruncate } from "../../core/extras.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -21,11 +22,11 @@ import type {
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
 import {
+  ISO_DATE_PATTERN,
   clampInt,
   isValidIsoDate,
   normalizeFreshness,
   readNonEmptyString,
-  truncateText,
 } from "./shared.js";
 
 const TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search";
@@ -49,13 +50,13 @@ const TAVILY_OPTIONS_SCHEMA = z
     start_date: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .regex(ISO_DATE_PATTERN)
       .refine(isValidIsoDate, { message: "Expected valid YYYY-MM-DD date" })
       .optional(),
     end_date: z
       .string()
       .trim()
-      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .regex(ISO_DATE_PATTERN)
       .refine(isValidIsoDate, { message: "Expected valid YYYY-MM-DD date" })
       .optional(),
     country: z.string().trim().min(2).max(64).optional(),
@@ -69,7 +70,10 @@ const TAVILY_CAPABILITIES: ProviderCapabilities = {
   defaults: ["search_depth:basic"],
 };
 
-function extractFollowUpQuestions(raw: unknown): string[] | undefined {
+function extractFollowUpQuestions(
+  raw: unknown,
+  secrets: readonly string[],
+): string[] | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
@@ -78,11 +82,11 @@ function extractFollowUpQuestions(raw: unknown): string[] | undefined {
     if (typeof entry !== "string") {
       continue;
     }
-    const trimmed = entry.trim();
-    if (trimmed.length === 0) {
+    const cleaned = redactAndTruncate(entry, TAVILY_FOLLOW_UP_MAX_CHARS, secrets);
+    if (cleaned === undefined) {
       continue;
     }
-    out.push(truncateText(trimmed, TAVILY_FOLLOW_UP_MAX_CHARS));
+    out.push(cleaned);
     if (out.length >= TAVILY_FOLLOW_UP_MAX_ITEMS) {
       break;
     }
@@ -90,7 +94,10 @@ function extractFollowUpQuestions(raw: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function extractImages(raw: unknown): Array<string | Record<string, string>> | undefined {
+function extractImages(
+  raw: unknown,
+  secrets: readonly string[],
+): Array<string | Record<string, string>> | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
@@ -106,12 +113,12 @@ function extractImages(raw: unknown): Array<string | Record<string, string>> | u
       if (url === undefined) {
         continue;
       }
-      const description = readNonEmptyString(entry, "description");
-      out.push(
-        description !== undefined
-          ? { url, description: truncateText(description, TAVILY_IMAGE_DESC_MAX_CHARS) }
-          : { url },
-      );
+      const rawDescription = readString(entry, "description");
+      const description =
+        rawDescription !== undefined
+          ? redactAndTruncate(rawDescription, TAVILY_IMAGE_DESC_MAX_CHARS, secrets)
+          : undefined;
+      out.push(description !== undefined ? { url, description } : { url });
     }
     if (out.length >= TAVILY_IMAGES_MAX_ITEMS) {
       break;
@@ -230,9 +237,13 @@ async function executeTavilySearch(
 
     const extra: Record<string, unknown> = {};
     if (includeRawContent) {
-      const rawContent = readNonEmptyString(rawItem, "raw_content");
-      if (rawContent !== undefined) {
-        extra["raw_content"] = truncateText(rawContent, TAVILY_RAW_CONTENT_MAX_CHARS);
+      const rawContent = readString(rawItem, "raw_content");
+      const redactedContent =
+        rawContent !== undefined
+          ? redactAndTruncate(rawContent, TAVILY_RAW_CONTENT_MAX_CHARS, ctx.config.secrets)
+          : undefined;
+      if (redactedContent !== undefined) {
+        extra["raw_content"] = redactedContent;
       }
     }
     if (includeFavicon) {
@@ -251,19 +262,26 @@ async function executeTavilySearch(
   }
 
   const extras: Record<string, unknown> = {};
-  const answer = readNonEmptyString(payload, "answer");
+  const rawAnswer = readString(payload, "answer");
+  const answer =
+    rawAnswer !== undefined
+      ? redactAndTruncate(rawAnswer, TAVILY_ANSWER_MAX_CHARS, ctx.config.secrets)
+      : undefined;
   if (answer !== undefined) {
-    extras["answer"] = truncateText(answer, TAVILY_ANSWER_MAX_CHARS);
+    extras["answer"] = answer;
   }
   const responseTime = readNumber(payload, "response_time");
   if (responseTime !== undefined) {
     extras["response_time"] = responseTime;
   }
-  const followUpQuestions = extractFollowUpQuestions(payload["follow_up_questions"]);
+  const followUpQuestions = extractFollowUpQuestions(
+    payload["follow_up_questions"],
+    ctx.config.secrets,
+  );
   if (followUpQuestions !== undefined) {
     extras["follow_up_questions"] = followUpQuestions;
   }
-  const images = extractImages(payload["images"]);
+  const images = extractImages(payload["images"], ctx.config.secrets);
   if (images !== undefined) {
     extras["images"] = images;
   }

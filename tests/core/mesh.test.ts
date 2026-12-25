@@ -1802,7 +1802,7 @@ describe("SearchMesh", () => {
       fused.providerExtras["tavily"]["answer"] = "MUTATED";
     }
 
-    // 仅键序不同 + 忽略 undefined 属性应命中同一缓存
+    // 仅键序不同应命中同一缓存
     const fusedHit = await mesh.search({
       query: "fuse-extras",
       maxResults: 5,
@@ -1924,5 +1924,333 @@ describe("SearchMesh", () => {
     const readabilityStatus = statuses.find((s) => s.id === "readability");
     expect("capabilities" in ddgStatus!).toBe(false);
     expect("capabilities" in readabilityStatus!).toBe(false);
+  });
+
+  it("providerExtras.items 与过滤/截断后的 results URL 对齐，且不因丢弃项误触字节截断", async () => {
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({ id: "exa", handler: () => Promise.resolve([]) }),
+      maxExtrasBytes: 180,
+      searchWithExtras: (input) => {
+        if (input.query === "partial-empty-title") {
+          return Promise.resolve({
+            items: [
+              { title: "Keep 1", url: "https://keep.example.com/1/?utm_source=x", snippet: "s1" },
+              { title: "   ", url: "https://drop-empty.example.com/2", snippet: "s2" },
+              { title: "Keep 2", url: "https://keep.example.com/3", snippet: "s3" },
+            ],
+            extras: {
+              items: [
+                { url: "https://keep.example.com/1", summary: "ok1" },
+                { url: "https://drop-empty.example.com/2", summary: "x".repeat(400) },
+                { url: "https://keep.example.com/3", summary: "ok3" },
+              ],
+            },
+          });
+        }
+        if (input.query === "domain-filter") {
+          return Promise.resolve({
+            items: [
+              { title: "Allowed", url: "https://allowed.example.com/doc", snippet: "ok" },
+              { title: "Blocked", url: "https://blocked.example.com/doc", snippet: "no" },
+            ],
+            extras: {
+              answer: "keep-answer",
+              items: [{ url: "https://blocked.example.com/doc", summary: "must-drop" }],
+            },
+          });
+        }
+        if (input.query === "omit-empty-provider") {
+          return Promise.resolve({
+            items: [
+              { title: "Allowed", url: "https://allowed.example.com/only", snippet: "ok" },
+              { title: "Blocked", url: "https://blocked.example.com/only", snippet: "no" },
+            ],
+            extras: {
+              items: [{ url: "https://blocked.example.com/only", summary: "must-drop" }],
+            },
+          });
+        }
+        // fuse / fallback maxResults 截断场景
+        return Promise.resolve({
+          items: [
+            { title: "Shared", url: "https://shared.example.com/page/?utm_medium=a", snippet: "e0" },
+            { title: "Exa Second", url: "https://exa-only.example.com/2", snippet: "e1" },
+          ],
+          extras: {
+            items: [
+              { url: "https://shared.example.com/page", summary: "exa-shared" },
+              { url: "https://exa-only.example.com/2", summary: "x".repeat(400) },
+            ],
+          },
+        });
+      },
+    });
+    registry.registerSearch({
+      ...makeSearchProvider({ id: "tavily", handler: () => Promise.resolve([]) }),
+      searchWithExtras: () =>
+        Promise.resolve({
+          items: [
+            { title: "Shared From Tavily", url: "https://shared.example.com/page/", snippet: "t0" },
+            { title: "Tavily Second", url: "https://tavily-only.example.com/2", snippet: "t1" },
+          ],
+          extras: {
+            items: [
+              { url: "https://shared.example.com/page", summary: "tavily-shared" },
+              { url: "https://tavily-only.example.com/2", summary: "tavily-drop" },
+            ],
+          },
+        }),
+    });
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["exa", "tavily"], fuseMaxProviders: 2 }),
+      registry,
+    });
+
+    const partial = await mesh.search({
+      query: "partial-empty-title",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["exa"],
+    });
+    expect(partial.results.map((r) => r.url)).toEqual([
+      "https://keep.example.com/1/?utm_source=x",
+      "https://keep.example.com/3",
+    ]);
+    expect(partial.providerExtras?.["exa"]).toEqual({
+      items: [
+        { url: "https://keep.example.com/1", summary: "ok1" },
+        { url: "https://keep.example.com/3", summary: "ok3" },
+      ],
+    });
+    expect("extras_truncated" in (partial.providerExtras?.["exa"] ?? {})).toBe(false);
+
+    const domainFiltered = await mesh.search({
+      query: "domain-filter",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["exa"],
+      includeDomains: ["allowed.example.com"],
+    });
+    expect(domainFiltered.results.map((r) => r.url)).toEqual(["https://allowed.example.com/doc"]);
+    expect(domainFiltered.providerExtras?.["exa"]).toEqual({ answer: "keep-answer" });
+    expect("items" in (domainFiltered.providerExtras?.["exa"] ?? {})).toBe(false);
+
+    const omittedProvider = await mesh.search({
+      query: "omit-empty-provider",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["exa"],
+      excludeDomains: ["blocked.example.com"],
+    });
+    expect(omittedProvider.results.map((r) => r.url)).toEqual(["https://allowed.example.com/only"]);
+    expect("providerExtras" in omittedProvider).toBe(false);
+
+    const fallbackSliced = await mesh.search({
+      query: "slice-fallback",
+      maxResults: 1,
+      mode: "fallback",
+      providers: ["exa"],
+    });
+    expect(fallbackSliced.results).toHaveLength(1);
+    expect(fallbackSliced.providerExtras?.["exa"]).toEqual({
+      items: [{ url: "https://shared.example.com/page", summary: "exa-shared" }],
+    });
+    expect("extras_truncated" in (fallbackSliced.providerExtras?.["exa"] ?? {})).toBe(false);
+
+    // fuse 模式：URL 在最终结果中以 exa 为主代表时，仍保留 tavily 对同一归一化 URL 的 extras，同时裁掉未入围项
+    const fusedTrimmed = await mesh.search({
+      query: "slice-fuse",
+      maxResults: 1,
+      mode: "fuse",
+    });
+    expect(fusedTrimmed.results).toHaveLength(1);
+    expect(fusedTrimmed.results[0]?.provider).toBe("exa");
+    expect(fusedTrimmed.providerExtras).toEqual({
+      exa: { items: [{ url: "https://shared.example.com/page", summary: "exa-shared" }] },
+      tavily: { items: [{ url: "https://shared.example.com/page", summary: "tavily-shared" }] },
+    });
+  });
+
+  it("未传 providers 时缓存键保留 providerOptions 声明顺序，且与显式 providers 隔离并忽略内部 undefined 属性", async () => {
+    const searchOrder: string[] = [];
+    const fetchOrder: string[] = [];
+    const searchOptSchema = z
+      .object({
+        flag: z.boolean().optional(),
+        note: z.string().optional(),
+      })
+      .strict();
+    const fetchOptSchema = z
+      .object({
+        flag: z.boolean().optional(),
+        note: z.string().optional(),
+      })
+      .strict();
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "exa",
+        handler: () => {
+          searchOrder.push("exa");
+          return Promise.resolve([{ title: "Exa", url: "https://exa.test/1", snippet: "e" }]);
+        },
+      }),
+      optionsSchema: searchOptSchema,
+    });
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "tavily",
+        handler: () => {
+          searchOrder.push("tavily");
+          return Promise.resolve([{ title: "Tavily", url: "https://tavily.test/1", snippet: "t" }]);
+        },
+      }),
+      optionsSchema: searchOptSchema,
+    });
+    registry.registerFetch({
+      ...makeFetchProvider({
+        id: "firecrawl",
+        handler: (input) => {
+          fetchOrder.push("firecrawl");
+          return Promise.resolve({ url: input.url, finalUrl: input.url, title: "FC", content: "fc" });
+        },
+      }),
+      optionsSchema: fetchOptSchema,
+    });
+    registry.registerFetch({
+      ...makeFetchProvider({
+        id: "jina",
+        handler: (input) => {
+          fetchOrder.push("jina");
+          return Promise.resolve({ url: input.url, finalUrl: input.url, title: "JN", content: "jn" });
+        },
+      }),
+      optionsSchema: fetchOptSchema,
+    });
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["exa", "tavily"], fetchOrder: ["firecrawl", "jina"] }),
+      registry,
+    });
+
+    const s1 = await mesh.search({
+      query: "order-test",
+      maxResults: 3,
+      mode: "fallback",
+      providerOptions: {
+        tavily: { flag: true, note: "tv" },
+        exa: { flag: false, note: undefined },
+      },
+    });
+    expect(s1.usedProviders).toEqual(["tavily"]);
+    expect(s1.cacheHit).toBe(false);
+
+    // 内部键重排 + 显式 undefined 属性应命中同一缓存
+    const s1Hit = await mesh.search({
+      query: "order-test",
+      maxResults: 3,
+      mode: "fallback",
+      providerOptions: {
+        tavily: { note: "tv", flag: true },
+        exa: { flag: false },
+      },
+    });
+    expect(s1Hit.cacheHit).toBe(true);
+    expect(searchOrder).toEqual(["tavily"]);
+
+    // 反转多源声明顺序必须未命中缓存，并优先调用 exa
+    const s2 = await mesh.search({
+      query: "order-test",
+      maxResults: 3,
+      mode: "fallback",
+      providerOptions: {
+        exa: { flag: false },
+        tavily: { flag: true, note: "tv" },
+      },
+    });
+    expect(s2.cacheHit).toBe(false);
+    expect(s2.usedProviders).toEqual(["exa"]);
+    expect(searchOrder).toEqual(["tavily", "exa"]);
+
+    // 省略 providers 与显式 providers 即使选项相同也保持隔离
+    const sExplicit = await mesh.search({
+      query: "order-test",
+      maxResults: 3,
+      mode: "fallback",
+      providers: ["tavily"],
+      providerOptions: { tavily: { flag: true, note: "tv" } },
+    });
+    const sImplicit = await mesh.search({
+      query: "order-test",
+      maxResults: 3,
+      mode: "fallback",
+      providerOptions: { tavily: { flag: true, note: "tv" } },
+    });
+    expect(sExplicit.cacheHit).toBe(false);
+    expect(sImplicit.cacheHit).toBe(false);
+    expect(searchOrder).toEqual(["tavily", "exa", "tavily", "tavily"]);
+
+    // fetch 侧同样保留声明顺序、忽略内部 undefined 并与显式 providers 隔离
+    const f1 = await mesh.fetch({
+      url: "https://example.com/order",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: {
+        jina: { flag: true, note: "jn" },
+        firecrawl: { flag: false, note: undefined },
+      },
+    });
+    expect(f1.usedProviders).toEqual(["jina"]);
+    expect(f1.cacheHit).toBe(false);
+
+    const f1Hit = await mesh.fetch({
+      url: "https://example.com/order",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: {
+        jina: { note: "jn", flag: true },
+        firecrawl: { flag: false },
+      },
+    });
+    expect(f1Hit.cacheHit).toBe(true);
+    expect(fetchOrder).toEqual(["jina"]);
+
+    const f2 = await mesh.fetch({
+      url: "https://example.com/order",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: {
+        firecrawl: { flag: false },
+        jina: { flag: true, note: "jn" },
+      },
+    });
+    expect(f2.cacheHit).toBe(false);
+    expect(f2.usedProviders).toEqual(["firecrawl"]);
+    expect(fetchOrder).toEqual(["jina", "firecrawl"]);
+
+    const fExplicit = await mesh.fetch({
+      url: "https://example.com/order",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providers: ["jina"],
+      providerOptions: { jina: { flag: true, note: "jn" } },
+    });
+    const fImplicit = await mesh.fetch({
+      url: "https://example.com/order",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: { jina: { flag: true, note: "jn" } },
+    });
+    expect(fExplicit.cacheHit).toBe(false);
+    expect(fImplicit.cacheHit).toBe(false);
+    expect(fetchOrder).toEqual(["jina", "firecrawl", "jina", "jina"]);
   });
 });
