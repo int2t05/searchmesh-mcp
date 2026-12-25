@@ -1,0 +1,34 @@
+{
+  "name": "searchmesh-mcp",
+  "version": "0.1.0",
+  "description": "Unified multi-engine Search + Fetch aggregator MCP server with free/paid hybrid routing, fallback, and RRF fusion.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "check:docs": "node scripts/check-docs.mjs",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc",
+    "verify": "npm run check:docs && npm run lint && npm run typecheck && npm run test && npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "search",
+    "metasearch",
+    "fetch",
+    "aggregator"
+  ],
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}
