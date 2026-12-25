@@ -55,7 +55,7 @@
 
 ## 代理环境
 
-已内置基于 `undici` 的代理支持：在 Node 20.19+ / 22 / 24 下配置 `HTTP_PROXY` / `HTTPS_PROXY`（及 `ALL_PROXY` 回退，仅支持 `http:` / `https:` 协议）与 `NO_PROXY`（支持 `*`、域名/后缀、端口、IPv4/IPv6 CIDR）即可自动生效，无需显式传入 `NODE_USE_ENV_PROXY=1`；上述变量均兼容大小写，大写非空时优先于小写。非 HTTP(S) 代理（如 `socks5://`）或非法值会被安全忽略；协议代理无效或缺失时回退到合法的 HTTP(S) `ALL_PROXY`，否则直连；代理 URL 中包含的凭证会纳入脱敏列表。注意启用代理时，本地 `readability` 的 DNS 校验仅覆盖本机解析结果，实际出站连接解析由代理侧完成。
+已内置基于 `undici` 的代理支持：在 Node 20.19+ / 22 / 24 下配置 `HTTP_PROXY` / `HTTPS_PROXY`（及 `ALL_PROXY` 回退，仅支持 `http:` / `https:` 协议）与 `NO_PROXY`（支持 `*`、域名/后缀、端口、IPv4/IPv6 CIDR）即可自动生效，无需显式传入 `NODE_USE_ENV_PROXY=1`；上述变量均兼容大小写，大写非空时优先于小写。非 HTTP(S) 代理（如 `socks5://`）或非法值会被安全忽略；协议代理无效或缺失时回退到合法的 HTTP(S) `ALL_PROXY`，否则直连；代理 URL 中包含的凭证会纳入脱敏列表。注意仅实际经代理出站的请求在本地 `readability` DNS 校验后由代理侧完成最终解析；命中 `NO_PROXY` 绕过或单协议不匹配的本地直连抓取仍执行连接期 DNS 固定。
 
 ## 本地开发与门禁
 

@@ -522,12 +522,6 @@ describe("brave search provider", () => {
     expect(new URL(readRequestUrl(fetchMock.mock.calls[1]![0])).searchParams.get("q")).toBe(
       "brave api (site:a.com OR site:b.com) -site:c.com",
     );
-
-    expect(truncateText("abcdef", 0)).toBe("");
-    expect(truncateText("abcdef", -1)).toBe("");
-    expect(truncateText("abcdef", 2)).toBe("ab");
-    expect(truncateText("abcdef", 3)).toBe("abc");
-    expect(truncateText("abcdef", 4)).toBe("a...");
   });
 
   it("缺失 web 或 web.results 时返回空数组，非法结构或错误响应抛错", async () => {
@@ -1165,5 +1159,15 @@ describe("duckduckgo search provider", () => {
         makeContext(() => Promise.resolve(htmlResponse("x".repeat(128))), env, 64),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
+  });
+});
+
+describe("truncateText", () => {
+  it("处理非正数、不超长与短上限截断边界", () => {
+    expect(truncateText("abcdef", 0)).toBe("");
+    expect(truncateText("abcdef", -1)).toBe("");
+    expect(truncateText("abcdef", 2)).toBe("ab");
+    expect(truncateText("abcdef", 3)).toBe("abc");
+    expect(truncateText("abcdef", 4)).toBe("a...");
   });
 });

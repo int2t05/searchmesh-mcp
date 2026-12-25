@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
-import { createProxyFetch } from "../../src/core/proxy.js";
 import {
   assertSafePublicUrl,
   type DnsLookupFn,
@@ -557,17 +556,15 @@ describe("ssrfSafeFetch", () => {
     }
   });
 
-  it("启用代理但命中 NO_PROXY 或单协议不匹配直连时仍执行连接期 DNS 固定且 lookup 超时重抛 pinnedError", async () => {
+  it("启用代理但命中 NO_PROXY 或单协议不匹配直连时仍进入连接期 DNS 固定（含代理 302 跳转直连与 lookup 超时）", async () => {
     const { createServer } = await import("node:http");
-    let targetConnections = 0;
-    let proxyConnections = 0;
+    let targetHits = 0;
+    let proxyConnects = 0;
 
-    const targetServer = createServer((_req, res) => {
-      res.writeHead(200);
-      res.end("should-not-reach");
-    });
-    targetServer.on("connection", () => {
-      targetConnections += 1;
+    const targetServer = createServer((req, res) => {
+      targetHits += 1;
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`ok:${req.url ?? ""}`);
     });
     await new Promise<void>((resolve) => {
       targetServer.listen(0, "127.0.0.1", resolve);
@@ -578,8 +575,19 @@ describe("ssrfSafeFetch", () => {
     }
 
     const proxyServer = createServer();
-    proxyServer.on("connection", () => {
-      proxyConnections += 1;
+    proxyServer.on("connect", (req, clientSocket) => {
+      proxyConnects += 1;
+      const authority = req.url ?? "";
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      clientSocket.once("data", () => {
+        if (authority.startsWith("proxied.example.invalid:")) {
+          clientSocket.end(
+            `HTTP/1.1 302 Found\r\nLocation: http://rebind.example.invalid:${targetAddr.port}/after-redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+          );
+          return;
+        }
+        clientSocket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      });
     });
     await new Promise<void>((resolve) => {
       proxyServer.listen(0, "127.0.0.1", resolve);
@@ -589,61 +597,154 @@ describe("ssrfSafeFetch", () => {
       throw new Error("Expected TCP proxy address");
     }
 
-    const noProxyClient = createProxyFetch({
-      httpProxy: `http://127.0.0.1:${proxyAddr.port}`,
-      noProxy: "rebind.example.invalid",
+    // 只有真正走 fetchWithPinnedDns 才会实例化带 connect.lookup 的 Agent，删掉 B-1 分支会直接令断言失败。
+    const pinnedHosts: string[] = [];
+    vi.resetModules();
+    vi.doMock("undici", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("undici")>();
+      class ObservingAgent extends actual.Agent {
+        constructor(opts?: ConstructorParameters<typeof actual.Agent>[0]) {
+          const connectOpts =
+            typeof opts?.connect === "object" && opts.connect !== null ? opts.connect : undefined;
+          const innerLookup =
+            connectOpts !== undefined &&
+            "lookup" in connectOpts &&
+            typeof connectOpts.lookup === "function"
+              ? connectOpts.lookup
+              : undefined;
+          if (innerLookup === undefined) {
+            super(opts);
+            return;
+          }
+          super({
+            ...opts,
+            connect: {
+              ...connectOpts,
+              lookup(hostname, options, callback) {
+                pinnedHosts.push(hostname);
+                innerLookup(hostname, options, (err, address, family) => {
+                  if (err !== null) {
+                    callback(err, "", 4);
+                    return;
+                  }
+                  if (options.all) {
+                    callback(null, [{ address: "127.0.0.1", family: 4 }]);
+                    return;
+                  }
+                  callback(null, "127.0.0.1", family ?? 4);
+                });
+              },
+            },
+          });
+        }
+      }
+      return {
+        ...actual,
+        Agent: ObservingAgent,
+      };
     });
-    const httpsOnlyClient = createProxyFetch({
+
+    const { createProxyFetch: mockedCreateProxyFetch } = await import("../../src/core/proxy.js");
+    const { ssrfSafeFetch: mockedSsrfSafeFetch } = await import("../../src/core/ssrf.js");
+
+    const noProxyClient = mockedCreateProxyFetch({
+      httpProxy: `http://127.0.0.1:${proxyAddr.port}`,
+      noProxy: "rebind.example.invalid,blocked.example.invalid,timeout.example.invalid",
+    });
+    const httpsOnlyClient = mockedCreateProxyFetch({
       httpsProxy: `http://127.0.0.1:${proxyAddr.port}`,
     });
 
     try {
+      // 1. 命中 NO_PROXY 直连：必须进入 connect.lookup 且仅解析 1 次。
       const noProxyLookup = vi.fn<DnsLookupFn>(() =>
-        Promise.resolve([{ address: "127.0.0.1", family: 4 }]),
+        Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
       );
-      await expect(
-        ssrfSafeFetch(
-          `http://rebind.example.invalid:${targetAddr.port}/bypass`,
-          { method: "GET" },
-          { fetch: noProxyClient.fetch, lookup: noProxyLookup },
-        ),
-      ).rejects.toMatchObject({ reason: "blocked_url" });
+      const noProxyRes = await mockedSsrfSafeFetch(
+        `http://rebind.example.invalid:${targetAddr.port}/bypass`,
+        { method: "GET" },
+        { fetch: noProxyClient.fetch, lookup: noProxyLookup },
+      );
+      expect(await noProxyRes.response.text()).toBe("ok:/bypass");
       expect(noProxyLookup).toHaveBeenCalledTimes(1);
+      expect(pinnedHosts).toEqual(["rebind.example.invalid"]);
 
+      // 2. 仅配 HTTPS_PROXY 抓取 HTTP 直连：必须进入 connect.lookup 且仅解析 1 次。
       const mismatchLookup = vi.fn<DnsLookupFn>(() =>
+        Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+      );
+      const mismatchRes = await mockedSsrfSafeFetch(
+        `http://mismatch.example.invalid:${targetAddr.port}/direct`,
+        { method: "GET" },
+        { fetch: httpsOnlyClient.fetch, lookup: mismatchLookup },
+      );
+      expect(await mismatchRes.response.text()).toBe("ok:/direct");
+      expect(mismatchLookup).toHaveBeenCalledTimes(1);
+      expect(pinnedHosts).toEqual(["rebind.example.invalid", "mismatch.example.invalid"]);
+      expect(proxyConnects).toBe(0);
+
+      // 3. 首跳经代理 → 302 跳转至 NO_PROXY 地址：第二跳必须复算并进入 connect.lookup。
+      const hopLookup = vi.fn<DnsLookupFn>(() =>
+        Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+      );
+      const hopped = await mockedSsrfSafeFetch(
+        `http://proxied.example.invalid:${targetAddr.port}/start`,
+        { method: "GET" },
+        { fetch: noProxyClient.fetch, lookup: hopLookup },
+      );
+      expect(hopped.finalUrl).toBe(
+        `http://rebind.example.invalid:${targetAddr.port}/after-redirect`,
+      );
+      expect(await hopped.response.text()).toBe("ok:/after-redirect");
+      expect(proxyConnects).toBe(1);
+      expect(hopLookup).toHaveBeenCalledTimes(2);
+      expect(pinnedHosts).toEqual([
+        "rebind.example.invalid",
+        "mismatch.example.invalid",
+        "rebind.example.invalid",
+      ]);
+
+      // 4. connect.lookup 内拦截私网 IP 时重抛 pinnedError（ProviderError），且不触发连接。
+      const blockedLookup = vi.fn<DnsLookupFn>(() =>
         Promise.resolve([{ address: "127.0.0.1", family: 4 }]),
       );
       await expect(
-        ssrfSafeFetch(
-          `http://mismatch.example.invalid:${targetAddr.port}/direct`,
+        mockedSsrfSafeFetch(
+          `http://blocked.example.invalid:${targetAddr.port}/private`,
           { method: "GET" },
-          { fetch: httpsOnlyClient.fetch, lookup: mismatchLookup },
+          { fetch: noProxyClient.fetch, lookup: blockedLookup },
         ),
       ).rejects.toMatchObject({ reason: "blocked_url" });
-      expect(mismatchLookup).toHaveBeenCalledTimes(1);
+      expect(blockedLookup).toHaveBeenCalledTimes(1);
 
-      // lookup 途中触发 abort/timeout 时应重抛 ProviderError("timeout")（pinnedError）。
+      // 5. connect.lookup 内挂起并触发 abort 时立刻中止（undici 同步抛出 AbortError 或 pinnedError timeout）。
       const controller = new AbortController();
       const hangingLookup = vi.fn<DnsLookupFn>(
         () =>
           new Promise(() => {
-            // 故意挂起，由 AbortSignal 触发 timeout。
+            // 故意挂起，由 AbortSignal 触发取消。
           }),
       );
-      const pending = ssrfSafeFetch(
+      const pending = mockedSsrfSafeFetch(
         `http://timeout.example.invalid:${targetAddr.port}/slow-dns`,
         { method: "GET", signal: controller.signal },
         { fetch: noProxyClient.fetch, lookup: hangingLookup },
       );
       await vi.waitFor(() => {
-        expect(hangingLookup).toHaveBeenCalledTimes(1);
+        expect(pinnedHosts).toHaveLength(5);
       });
       controller.abort();
-      await expect(pending).rejects.toMatchObject({ reason: "timeout" });
-
-      expect(targetConnections).toBe(0);
-      expect(proxyConnections).toBe(0);
+      await expect(pending).rejects.toSatisfy(
+        (err: unknown) =>
+          (err instanceof Error && err.name === "AbortError") ||
+          (err instanceof Object && "reason" in err && err.reason === "timeout"),
+      );
+      expect(pinnedHosts[3]).toBe("blocked.example.invalid");
+      expect(pinnedHosts[4]).toBe("timeout.example.invalid");
+      expect(targetHits).toBe(3);
     } finally {
+      vi.doUnmock("undici");
+      vi.resetModules();
       await Promise.all([
         noProxyClient.close(),
         httpsOnlyClient.close(),

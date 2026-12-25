@@ -1325,7 +1325,7 @@ describe("SearchMesh", () => {
     expect(retryFetch.cacheHit).toBe(false);
   });
 
-  it("searchFuse 晚到凑满 targetCount 且同时发生 abort 时仍等待在途任务收敛且不返回结果", async () => {
+  it("searchFuse 中途 abort 且部分源晚到后仍等待在途任务收敛且不返回结果", async () => {
     const first = createDeferred<ProviderSearchItem[]>();
     const second = createDeferred<ProviderSearchItem[]>();
     let secondSettled = false;
