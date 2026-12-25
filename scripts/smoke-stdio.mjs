@@ -660,13 +660,22 @@ async function runLocalHttpSmoke(localServer) {
       EXA_API_KEY: FAKE_SECRET,
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
+      // 阻断外网回退到 duckduckgo，确保错误脱敏断言在 CI 上纯离线确定性通过。
+      HTTP_PROXY: "http://127.0.0.1:1",
+      HTTPS_PROXY: "http://127.0.0.1:1",
+      NO_PROXY: "127.0.0.1,localhost",
     },
   });
-  const errSearchOut = await secretMesh.search({
-    query: "error-500-smoke",
-    maxResults: 5,
-    mode: "fallback",
-  });
+  let errSearchOut;
+  try {
+    errSearchOut = await secretMesh.search({
+      query: "error-500-smoke",
+      maxResults: 5,
+      mode: "fallback",
+    });
+  } finally {
+    await secretMesh.close();
+  }
   assert.deepEqual(errSearchOut.usedProviders, []);
   assert.equal(errSearchOut.degraded[0]?.reason, "http_error");
   assert.ok(errSearchOut.degraded[0]?.detail?.includes("[REDACTED]"));
