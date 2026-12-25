@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Validate tag matches package.json version (fail-fast)
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "tag=${GITHUB_REF_NAME} -> ${TAG_VERSION}, package.json=${PKG_VERSION}"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag version (${TAG_VERSION}) does not match package.json version (${PKG_VERSION})"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run verify
+      - run: npm run check:audit
+
+      - name: Build release artifacts and checksums
+        run: |
+          mkdir -p release-assets
+          npm pack --pack-destination release-assets
+          TGZ_NAME="$(ls release-assets/*.tgz | xargs -n1 basename)"
+          (cd release-assets && sha256sum "${TGZ_NAME}" > SHA256SUMS.txt)
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const tgzName = process.argv[1];
+            const buf = fs.readFileSync(`release-assets/${tgzName}`);
+            const manifest = {
+              name: pkg.name,
+              version: pkg.version,
+              tag: process.env.GITHUB_REF_NAME,
+              tarball: tgzName,
+              sha256: crypto.createHash("sha256").update(buf).digest("hex"),
+              size_bytes: buf.byteLength,
+              node_engine: pkg.engines?.node ?? "",
+              commit: process.env.GITHUB_SHA,
+              built_at: new Date().toISOString(),
+            };
+            fs.writeFileSync("release-assets/release-manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          ' "${TGZ_NAME}"
+
+      - name: Upload GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release-assets/*.tgz \
+            release-assets/SHA256SUMS.txt \
+            release-assets/release-manifest.json \
+            --generate-notes \
+            --verify-tag
+
+      - name: Publish to npm (OIDC Trusted Publishing)
+        run: npm publish release-assets/*.tgz --access public --provenance

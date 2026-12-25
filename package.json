@@ -8,9 +8,23 @@
   "bin": {
     "searchmesh-mcp": "dist/index.js"
   },
+  "license": "MIT",
+  "author": "int2t05",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/int2t05/searchmesh-mcp.git"
+  },
+  "homepage": "https://github.com/int2t05/searchmesh-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/int2t05/searchmesh-mcp/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20.19.0"

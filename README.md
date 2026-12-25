@@ -1,5 +1,11 @@
 # searchmesh-mcp
 
+[![CI](https://github.com/int2t05/searchmesh-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/int2t05/searchmesh-mcp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/int2t05/searchmesh-mcp)](https://github.com/int2t05/searchmesh-mcp/releases)
+[![npm](https://img.shields.io/npm/v/searchmesh-mcp)](https://www.npmjs.com/package/searchmesh-mcp)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node >= 20.19.0](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](package.json)
+
 统一 Search + Fetch 的多引擎聚合 MCP 服务：免费/付费混编、自动降级、跨引擎去重融合与插件化 Provider 协议。
 
 ## 核心特性
@@ -71,6 +77,10 @@ npm run check:audit
 
 ## 协作文档
 
+- [CONTRIBUTING.md](CONTRIBUTING.md)
+- [CHANGELOG.md](CHANGELOG.md)
+- [SECURITY.md](SECURITY.md)
+- [LICENSE](LICENSE)
 - [AGENTS.md](AGENTS.md)
 - [GLOSSARY.md](GLOSSARY.md)
 - [docs/architecture.md](docs/architecture.md)

@@ -35,7 +35,11 @@ function isAllowedTarEntry(rawEntry) {
   if (entry === "" || entry === "package" || entry === "package/") {
     return true;
   }
-  if (entry === "package/package.json" || entry === "package/README.md") {
+  if (
+    entry === "package/package.json" ||
+    entry === "package/README.md" ||
+    entry === "package/LICENSE"
+  ) {
     return true;
   }
   if (entry === "package/dist" || entry.startsWith("package/dist/")) {
