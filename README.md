@@ -55,9 +55,11 @@
 
 ## 代理环境
 
-在 Node 22.21+ / 24.0+ 下若通过 `HTTP_PROXY` / `HTTPS_PROXY` 走代理访问上游，需显式传入 `NODE_USE_ENV_PROXY=1`（Node 20 无原生 env proxy 支持）。注意启用代理时，本地 `readability` 的 DNS 校验仅覆盖本机解析结果，实际出站连接解析由代理侧完成。
+已内置基于 `undici` 的代理支持：在 Node 20.19+ / 22 / 24 下配置 `HTTP_PROXY` / `HTTPS_PROXY`（及 `ALL_PROXY` 回退，仅支持 `http:` / `https:` 协议，大小写兼容且大写优先）与 `NO_PROXY`（支持 `*`、域名/后缀、端口、IPv4/IPv6 CIDR，大小写兼容且大写优先）即可自动生效，无需显式传入 `NODE_USE_ENV_PROXY=1`。不支持 `socks5://` 等非 HTTP(S) 代理协议，配置时会被安全忽略并回退直连；代理 URL 中包含的凭证会纳入脱敏列表。注意启用代理时，本地 `readability` 的 DNS 校验仅覆盖本机解析结果，实际出站连接解析由代理侧完成。
 
 ## 本地开发与门禁
+
+运行环境要求 Node `>= 20.19.0`。
 
 ```bash
 npm install
@@ -65,7 +67,7 @@ npm run verify
 npm run check:audit
 ```
 
-`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/` 与 `tests/`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio` 与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
+`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识、版本与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/`、`tests/` 与 `vitest.config.ts`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio`、CJS `linkedom`、代理与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单、运行时依赖边界与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
 
 ## 协作文档
 
