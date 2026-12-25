@@ -51,9 +51,17 @@ const NESTED_HTML = `<!doctype html>
 <body>${"<div>".repeat(300)}<p>Deep nested paragraph survives safely without stack overflow.</p>${"</div>".repeat(300)}</body>
 </html>`;
 
-function createCleanEnv(overrides = {}) {
+// 默认将外网流量导向本机不可达代理端口并放行 loopback，防止离线冒烟在直连公网的 CI 上意外回退外网。
+const OFFLINE_PROXY_ENV = {
+  HTTP_PROXY: "http://127.0.0.1:1",
+  HTTPS_PROXY: "http://127.0.0.1:1",
+  NO_PROXY: "127.0.0.1,localhost",
+};
+
+function createCleanEnv(overrides = {}, { isolateOutbound = true } = {}) {
   return {
     ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    ...(isolateOutbound ? OFFLINE_PROXY_ENV : {}),
     ...overrides,
   };
 }
@@ -65,11 +73,11 @@ function parseToolPayload(result) {
   return JSON.parse(first.text);
 }
 
-async function withStdioClient(entryPath, envOverrides, fn) {
+async function withStdioClient(entryPath, envOverrides, fn, options = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [entryPath],
-    env: createCleanEnv(envOverrides),
+    env: createCleanEnv(envOverrides, options),
     stderr: "pipe",
   });
   let stderr = "";
@@ -479,6 +487,7 @@ async function runProxyStdioSmoke(localServer) {
         assert.equal(payload.results.length, 2, "expected max_results=2 via proxy");
         assert.equal(payload.results[0].title, "SearXNG Smoke Result 1");
       },
+      { isolateOutbound: false },
     );
     const proxiedTargets = proxyServer.getTargets();
     assert.ok(
@@ -506,6 +515,7 @@ async function runProxyStdioSmoke(localServer) {
         assert.deepEqual(payload.used_providers, ["searxng"]);
         assert.equal(payload.results[0].title, "SearXNG Smoke Result 1");
       },
+      { isolateOutbound: false },
     );
     assert.deepEqual(
       proxyServer.getTargets(),
@@ -532,6 +542,7 @@ async function runProxyStdioSmoke(localServer) {
         const payload = parseToolPayload(searchResult);
         assert.deepEqual(payload.used_providers, ["searxng"]);
       },
+      { isolateOutbound: false },
     );
     const lowercaseTargets = proxyServer.getTargets();
     assert.ok(
@@ -546,27 +557,32 @@ async function runProxyStdioSmoke(localServer) {
     ]) {
       proxyServer.resetTargets();
       localServer.resetArticleHits();
-      await withStdioClient(DIST_ENTRY, envOverrides, async (client) => {
-        const blockedUrls = [
-          `${localServer.baseUrl}/article`,
-          "http://169.254.169.254/latest/meta-data",
-        ];
-        for (const url of blockedUrls) {
-          const result = await client.callTool({ name: "web_fetch", arguments: { url } });
-          assert.equal(result.isError, true, `expected isError=true for blocked URL ${url}`);
-          const payload = parseToolPayload(result);
-          assert.equal(
-            payload.degraded?.[0]?.provider,
-            "ssrf_guard",
-            `expected ssrf_guard for ${url}, got ${JSON.stringify(payload.degraded)}`,
-          );
-          assert.equal(
-            payload.degraded?.[0]?.reason,
-            "blocked_url",
-            `expected blocked_url for ${url}, got ${JSON.stringify(payload.degraded)}`,
-          );
-        }
-      });
+      await withStdioClient(
+        DIST_ENTRY,
+        envOverrides,
+        async (client) => {
+          const blockedUrls = [
+            `${localServer.baseUrl}/article`,
+            "http://169.254.169.254/latest/meta-data",
+          ];
+          for (const url of blockedUrls) {
+            const result = await client.callTool({ name: "web_fetch", arguments: { url } });
+            assert.equal(result.isError, true, `expected isError=true for blocked URL ${url}`);
+            const payload = parseToolPayload(result);
+            assert.equal(
+              payload.degraded?.[0]?.provider,
+              "ssrf_guard",
+              `expected ssrf_guard for ${url}, got ${JSON.stringify(payload.degraded)}`,
+            );
+            assert.equal(
+              payload.degraded?.[0]?.reason,
+              "blocked_url",
+              `expected blocked_url for ${url}, got ${JSON.stringify(payload.degraded)}`,
+            );
+          }
+        },
+        { isolateOutbound: false },
+      );
       assert.deepEqual(
         proxyServer.getTargets(),
         [],
@@ -588,10 +604,6 @@ async function runLocalHttpSmoke(localServer) {
     {
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
-      // 阻断外网回退到 duckduckgo，确保空结果断言在直连外网的 CI 上仍保持纯离线确定性。
-      HTTP_PROXY: "http://127.0.0.1:1",
-      HTTPS_PROXY: "http://127.0.0.1:1",
-      NO_PROXY: "127.0.0.1,localhost",
     },
     async (client) => {
       const searchResult = await client.callTool({
@@ -656,15 +668,11 @@ async function runLocalHttpSmoke(localServer) {
   assert.ok(!caughtMessage.includes(FAKE_SECRET), `secret leaked in assertHttpOk: ${caughtMessage}`);
 
   const secretMesh = createSearchMesh({
-    env: {
+    env: createCleanEnv({
       EXA_API_KEY: FAKE_SECRET,
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
-      // 阻断外网回退到 duckduckgo，确保错误脱敏断言在 CI 上纯离线确定性通过。
-      HTTP_PROXY: "http://127.0.0.1:1",
-      HTTPS_PROXY: "http://127.0.0.1:1",
-      NO_PROXY: "127.0.0.1,localhost",
-    },
+    }),
   });
   let errSearchOut;
   try {

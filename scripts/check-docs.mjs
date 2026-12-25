@@ -1,7 +1,7 @@
 // 确定性规范检查：校验 Markdown 相对死链、已退役标识与 doc/impl 双向一致性（随 verify 必跑）
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { stripJsComments } from "./lib/strip-js-comments.mjs";
+import ts from "typescript";
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage"]);
@@ -222,39 +222,117 @@ function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   }
 }
 
-function extractConfigEnvVars(source) {
-  const stripped = stripJsComments(source);
-  const vars = new Set();
-  const helperOrBracketPattern =
-    /(?:\bread[A-Z]\w*\s*\(\s*env\s*,\s*|env\[\s*)["']([A-Z][A-Z0-9_]+)["']/g;
-  const dotPattern = /\benv\.([A-Z][A-Z0-9_]+)\b/g;
+function readStringLiteral(node) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  return null;
+}
 
-  let match;
-  while ((match = helperOrBracketPattern.exec(stripped)) !== null) {
-    vars.add(match[1]);
+function extractConfigEnvVars(source) {
+  const sourceFile = ts.createSourceFile(
+    "src/core/config.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  const vars = new Set();
+  const envNamePattern = /^[A-Z][A-Z0-9_]+$/;
+
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      /^read[A-Z]\w*$/.test(node.expression.text) &&
+      node.arguments.length >= 2 &&
+      ts.isIdentifier(node.arguments[0]) &&
+      node.arguments[0].text === "env"
+    ) {
+      const name = readStringLiteral(node.arguments[1]);
+      if (name !== null && envNamePattern.test(name)) {
+        vars.add(name);
+      }
+    } else if (
+      ts.isElementAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "env" &&
+      node.argumentExpression !== undefined
+    ) {
+      const name = readStringLiteral(node.argumentExpression);
+      if (name !== null && envNamePattern.test(name)) {
+        vars.add(name);
+      }
+    } else if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "env" &&
+      envNamePattern.test(node.name.text)
+    ) {
+      vars.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
   }
-  while ((match = dotPattern.exec(stripped)) !== null) {
-    vars.add(match[1]);
-  }
+
+  visit(sourceFile);
   return vars;
 }
 
 function extractRegisteredTools(source) {
-  const stripped = stripJsComments(source);
+  const sourceFile = ts.createSourceFile(
+    "src/server.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
   const tools = new Set();
-  const toolPattern = /\.registerTool\(\s*["']([^"']+)["']/g;
 
-  let match;
-  while ((match = toolPattern.exec(stripped)) !== null) {
-    tools.add(match[1]);
+  function visit(node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "registerTool" &&
+      node.arguments.length >= 1
+    ) {
+      const name = readStringLiteral(node.arguments[0]);
+      if (name !== null) {
+        tools.add(name);
+      }
+    }
+    ts.forEachChild(node, visit);
   }
+
+  visit(sourceFile);
   return tools;
 }
 
 function extractMetaVersion(source) {
-  const stripped = stripJsComments(source);
-  const match = /\bexport\s+const\s+PACKAGE_VERSION\s*=\s*["']([^"']+)["']/.exec(stripped);
-  return match ? match[1] : null;
+  const sourceFile = ts.createSourceFile(
+    "src/core/meta.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  let version = null;
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    const isExported = stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+    if (!isExported) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (
+        ts.isIdentifier(decl.name) &&
+        decl.name.text === "PACKAGE_VERSION" &&
+        decl.initializer !== undefined
+      ) {
+        version = readStringLiteral(decl.initializer);
+      }
+    }
+  }
+
+  return version;
 }
 
 function extractIndexedAdrs(readmeContent) {

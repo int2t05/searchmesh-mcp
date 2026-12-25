@@ -37,11 +37,11 @@
 
 ## 验证坑位、合入门禁与清理
 
-- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。当前为无 GUI 的 MCP 服务；若新增 CLI/Web 调试面，须补隔离无头多场景冒烟并逐张 `read_file` 验收全部 `*.png` 截图（结论写入 PR）。
+- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。
 - **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 软链。否则验证前可临时 `ln -s <主仓>/node_modules node_modules`，结束立即 `rm node_modules`（禁止用 `rm -rf`）。
 - **自动合入门禁（全过即自动 squash 合入并清理，任一不满足贴 `needs-human`）**：
   1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI 全绿；
-  2. 涉及 UI/交互时通过多场景冒烟并逐图验收无异常（无 UI 时记录真实 MCP `stdio` 调用验证输出）；
+  2. 记录真实 MCP `stdio` 调用验证输出；
   3. 独立双轴 `code-review`（含纯净审计 A–E）无阻塞项，未跳过任何必需审查或冒烟；
   4. `Door: two-way` 且 `Blast Radius` 低且可控（权限、向模型传递数据、缓存/数据清理、宿主注入四类变更即使不破坏接口也属高风险，强制人工合入）；
   5. 无标识 / 配置前缀 / 对外工具契约破坏性变更，涉及长期决策时已同步 `docs/adr/` 或文档提案。
@@ -55,3 +55,4 @@
 - 架构决策记录：[docs/adr/README.md](docs/adr/README.md)
 - PR 模板：[.github/pull_request_template.md](.github/pull_request_template.md)
 - CI 工作流：[.github/workflows/ci.yml](.github/workflows/ci.yml)
+- 自动发布与发版清单：[.github/workflows/release.yml](.github/workflows/release.yml) · [CHANGELOG.md](CHANGELOG.md)（发版同步 `package.json`、`src/core/meta.ts`、`CHANGELOG.md` 后推 `v*` tag 走 OIDC）

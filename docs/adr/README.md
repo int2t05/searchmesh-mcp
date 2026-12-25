@@ -12,3 +12,4 @@
 
 - [0001 — 极简工具面与默认回退优先](0001-minimal-tool-surface-and-fallback-first.md)
 - [0002 — 零原生依赖与纯内存运行态](0002-zero-native-dependency-memory-state.md)
+- [0003 — 隔离式出站代理与直连连接期 DNS 固定](0003-isolated-proxy-and-direct-dns-pinning.md)

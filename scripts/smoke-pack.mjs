@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { stripJsComments } from "./lib/strip-js-comments.mjs";
+import ts from "typescript";
 
 const ROOT = process.cwd();
 const EXPECTED_TOOLS = ["web_search", "web_fetch", "providers_status"];
@@ -77,31 +77,66 @@ function toBarePackageName(specifier) {
   return specifier.split("/")[0];
 }
 
+function readStringLiteral(node) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  return null;
+}
+
+function collectModuleSpecifiers(relPath, source) {
+  const sourceFile = ts.createSourceFile(
+    relPath,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+  const specifiers = [];
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequireCall = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if (isDynamicImport || isRequireCall) {
+        const literal = readStringLiteral(node.arguments[0]);
+        if (literal !== null) {
+          specifiers.push(literal);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+  return specifiers;
+}
+
 function assertRuntimeDependenciesDeclared(unpackedPackageDir) {
   const pkgJson = JSON.parse(readFileSync(path.join(unpackedPackageDir, "package.json"), "utf8"));
   const declaredDeps = new Set(Object.keys(pkgJson.dependencies ?? {}));
   const distDir = path.join(unpackedPackageDir, "dist");
   const importedDeps = new Set();
 
-  const staticFromPattern = /(?:^|[\s;])(?:import|export)\s+[^;"']*?\bfrom\s*["']([^"']+)["']/g;
-  const sideEffectImportPattern = /(?:^|[\s;])import\s*["']([^"']+)["']/g;
-  const dynamicImportPattern = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-
   for (const file of walkJsFiles(distDir)) {
     const rel = path.relative(unpackedPackageDir, file);
-    const source = stripJsComments(readFileSync(file, "utf8"));
-    for (const pattern of [staticFromPattern, sideEffectImportPattern, dynamicImportPattern]) {
-      pattern.lastIndex = 0;
-      let match;
-      while ((match = pattern.exec(source)) !== null) {
-        const pkgName = toBarePackageName(match[1]);
-        if (pkgName === null) continue;
-        importedDeps.add(pkgName);
-        assert.ok(
-          declaredDeps.has(pkgName),
-          `${rel} imports "${match[1]}" (package "${pkgName}") missing from package.json dependencies`,
-        );
-      }
+    const specifiers = collectModuleSpecifiers(rel, readFileSync(file, "utf8"));
+    for (const specifier of specifiers) {
+      const pkgName = toBarePackageName(specifier);
+      if (pkgName === null) continue;
+      importedDeps.add(pkgName);
+      assert.ok(
+        declaredDeps.has(pkgName),
+        `${rel} imports "${specifier}" (package "${pkgName}") missing from package.json dependencies`,
+      );
     }
   }
 
