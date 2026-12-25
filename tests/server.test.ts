@@ -1,0 +1,407 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SearchMesh } from "../src/core/mesh.js";
+import type { DnsLookupFn } from "../src/core/ssrf.js";
+import type { FetchLike } from "../src/core/types.js";
+import { createMcpServer, createSearchMesh, type CreateSearchMeshOptions } from "../src/server.js";
+
+const PUBLIC_LOOKUP: DnsLookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
+
+interface ConnectedHarness {
+  client: Client;
+  close: () => Promise<void>;
+}
+
+const activeHarnesses: ConnectedHarness[] = [];
+
+async function connectServer(mesh: SearchMesh): Promise<Client> {
+  const server = createMcpServer(mesh);
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  activeHarnesses.push({
+    client,
+    close: async () => {
+      await Promise.all([client.close(), server.close()]);
+    },
+  });
+  return client;
+}
+
+async function createTestClient(options?: CreateSearchMeshOptions): Promise<Client> {
+  const mesh = createSearchMesh({
+    env: {},
+    lookup: PUBLIC_LOOKUP,
+    ...options,
+  });
+  return connectServer(mesh);
+}
+
+function readTextContent(result: unknown): string {
+  if (
+    typeof result !== "object" ||
+    result === null ||
+    !("content" in result) ||
+    !Array.isArray(result.content)
+  ) {
+    throw new Error("Expected CallToolResult with content array");
+  }
+  const first = result.content[0];
+  if (
+    typeof first !== "object" ||
+    first === null ||
+    !("type" in first) ||
+    first.type !== "text" ||
+    !("text" in first) ||
+    typeof first.text !== "string"
+  ) {
+    throw new Error("Expected first content item to be text");
+  }
+  return first.text;
+}
+
+function parseJsonResult<T>(result: unknown): { payload: T; isError: boolean } {
+  const isError =
+    typeof result === "object" &&
+    result !== null &&
+    "isError" in result &&
+    result.isError === true;
+  return {
+    payload: JSON.parse(readTextContent(result)) as T,
+    isError,
+  };
+}
+
+function isErrorResult(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    "isError" in result &&
+    result.isError === true
+  );
+}
+
+afterEach(async () => {
+  while (activeHarnesses.length > 0) {
+    const harness = activeHarnesses.pop();
+    if (harness !== undefined) {
+      await harness.close();
+    }
+  }
+});
+
+describe("MCP Server", () => {
+  it("registers strictly web_search, web_fetch, and providers_status tools", async () => {
+    const client = await createTestClient();
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name).sort();
+    expect(names).toEqual(["providers_status", "web_fetch", "web_search"]);
+
+    const webSearch = tools.find((tool) => tool.name === "web_search");
+    expect(webSearch?.inputSchema.type).toBe("object");
+    expect(Object.keys(webSearch?.inputSchema.properties ?? {}).sort()).toEqual([
+      "exclude_domains",
+      "freshness",
+      "include_domains",
+      "max_results",
+      "mode",
+      "query",
+    ]);
+
+    const webFetch = tools.find((tool) => tool.name === "web_fetch");
+    expect(webFetch?.inputSchema.type).toBe("object");
+    expect(Object.keys(webFetch?.inputSchema.properties ?? {}).sort()).toEqual([
+      "format",
+      "max_chars",
+      "mode",
+      "url",
+    ]);
+  });
+
+  it("returns all 6 search and 4 fetch providers in snake_case and supports kind filtering", async () => {
+    const client = await createTestClient({
+      env: { EXA_API_KEY: "test-exa-key" },
+    });
+
+    interface StatusPayload {
+      providers: Array<Record<string, unknown>>;
+    }
+
+    const allResult = await client.callTool({ name: "providers_status", arguments: {} });
+    const all = parseJsonResult<StatusPayload>(allResult);
+    expect(all.isError).toBe(false);
+    expect(all.payload.providers).toHaveLength(10);
+
+    const first = all.payload.providers[0];
+    expect(first).toEqual({
+      id: "exa",
+      kind: "search",
+      cost_tier: "free_key",
+      configured: true,
+      available: true,
+      circuit_state: "closed",
+      rate_limit_qps: 5,
+      priority: 1,
+    });
+
+    const searchOnly = parseJsonResult<StatusPayload>(
+      await client.callTool({ name: "providers_status", arguments: { kind: "search" } }),
+    );
+    expect(searchOnly.payload.providers.map((item) => item["id"])).toEqual([
+      "exa",
+      "tavily",
+      "brave",
+      "deepseek",
+      "searxng",
+      "duckduckgo",
+    ]);
+
+    const fetchOnly = parseJsonResult<StatusPayload>(
+      await client.callTool({ name: "providers_status", arguments: { kind: "fetch" } }),
+    );
+    expect(fetchOnly.payload.providers.map((item) => item["id"])).toEqual([
+      "firecrawl",
+      "jina",
+      "deepseek",
+      "readability",
+    ]);
+  });
+
+  it("serves web_search results in snake_case with cache hits and degradation info", async () => {
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              title: "SearchMesh Docs",
+              url: "https://example.com/docs",
+              highlights: ["Unified search and fetch."],
+              score: 0.91,
+              publishedDate: "2026-01-10T00:00:00Z",
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    });
+
+    const client = await createTestClient({
+      env: { EXA_API_KEY: "exa-secret-123" },
+      fetch: fetchStub,
+    });
+
+    interface SearchPayload {
+      results: Array<Record<string, unknown>>;
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string; detail?: string }>;
+      cache_hit: boolean;
+    }
+
+    const first = parseJsonResult<SearchPayload>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "searchmesh", max_results: 3, freshness: "month" },
+      }),
+    );
+    expect(first.isError).toBe(false);
+    expect(first.payload).toEqual({
+      results: [
+        {
+          title: "SearchMesh Docs",
+          url: "https://example.com/docs",
+          snippet: "Unified search and fetch.",
+          provider: "exa",
+          score: 0.91,
+          published_at: "2026-01-10T00:00:00Z",
+        },
+      ],
+      used_providers: ["exa"],
+      degraded: [],
+      cache_hit: false,
+    });
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+
+    const second = parseJsonResult<SearchPayload>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "searchmesh", max_results: 3, freshness: "month" },
+      }),
+    );
+    expect(second.isError).toBe(false);
+    expect(second.payload.cache_hit).toBe(true);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns isError with degraded entries when all search providers fail", async () => {
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
+      return new Response("upstream failure", { status: 500 });
+    });
+
+    const client = await createTestClient({
+      env: { SEARCHMESH_SEARCH_ORDER: "duckduckgo" },
+      fetch: fetchStub,
+    });
+
+    interface SearchPayload {
+      results: unknown[];
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+      cache_hit: boolean;
+    }
+
+    const res = parseJsonResult<SearchPayload>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "outage test" },
+      }),
+    );
+    expect(res.isError).toBe(true);
+    expect(res.payload.used_providers).toEqual([]);
+    expect(res.payload.results).toEqual([]);
+    expect(res.payload.degraded.length).toBeGreaterThan(0);
+    expect(res.payload.degraded[0]?.provider).toBe("duckduckgo");
+  });
+
+  it("serves web_fetch via readability in snake_case and caches repeated requests", async () => {
+    const html = `<!doctype html>
+      <html>
+        <head><title>Example Article</title></head>
+        <body>
+          <article>
+            <h1>Example Article</h1>
+            <p>This is a clean readable paragraph with enough words for Readability extraction to succeed reliably.</p>
+          </article>
+        </body>
+      </html>`;
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
+      return new Response(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    });
+
+    const client = await createTestClient({
+      env: { SEARCHMESH_FETCH_ORDER: "readability" },
+      fetch: fetchStub,
+    });
+
+    interface FetchPayload {
+      url: string;
+      final_url: string;
+      title: string;
+      content: string;
+      truncated: boolean;
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+      cache_hit: boolean;
+    }
+
+    const first = parseJsonResult<FetchPayload>(
+      await client.callTool({
+        name: "web_fetch",
+        arguments: { url: "https://example.com/article", format: "markdown", max_chars: 2000 },
+      }),
+    );
+    expect(first.isError).toBe(false);
+    expect(first.payload.url).toBe("https://example.com/article");
+    expect(first.payload.final_url).toBe("https://example.com/article");
+    expect(first.payload.title).toBe("Example Article");
+    expect(first.payload.content).toContain("clean readable paragraph");
+    expect(first.payload.truncated).toBe(false);
+    expect(first.payload.used_providers).toEqual(["readability"]);
+    expect(first.payload.cache_hit).toBe(false);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+
+    const second = parseJsonResult<FetchPayload>(
+      await client.callTool({
+        name: "web_fetch",
+        arguments: { url: "https://example.com/article", format: "markdown", max_chars: 2000 },
+      }),
+    );
+    expect(second.isError).toBe(false);
+    expect(second.payload.cache_hit).toBe(true);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks private and metadata URLs via ssrf_guard without invoking fetch", async () => {
+    const fetchStub = vi.fn<FetchLike>();
+    const client = await createTestClient({
+      env: { SEARCHMESH_FETCH_ORDER: "readability" },
+      fetch: fetchStub,
+    });
+
+    interface FetchPayload {
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+    }
+
+    for (const url of [
+      "http://127.0.0.1/secret",
+      "http://169.254.169.254/latest/meta-data",
+    ]) {
+      const res = parseJsonResult<FetchPayload>(
+        await client.callTool({ name: "web_fetch", arguments: { url } }),
+      );
+      expect(res.isError).toBe(true);
+      expect(res.payload.used_providers).toEqual([]);
+      expect(res.payload.degraded[0]?.provider).toBe("ssrf_guard");
+      expect(res.payload.degraded[0]?.reason).toBe("blocked_url");
+    }
+
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid tool arguments at the schema boundary", async () => {
+    const client = await createTestClient();
+
+    const emptyQuery = await client.callTool({
+      name: "web_search",
+      arguments: { query: "   " },
+    });
+    expect(isErrorResult(emptyQuery)).toBe(true);
+
+    const overMaxResults = await client.callTool({
+      name: "web_search",
+      arguments: { query: "node", max_results: 21 },
+    });
+    expect(isErrorResult(overMaxResults)).toBe(true);
+
+    const underMinResults = await client.callTool({
+      name: "web_search",
+      arguments: { query: "node", max_results: 0 },
+    });
+    expect(isErrorResult(underMinResults)).toBe(true);
+
+    const underMinChars = await client.callTool({
+      name: "web_fetch",
+      arguments: { url: "https://example.com", max_chars: 50 },
+    });
+    expect(isErrorResult(underMinChars)).toBe(true);
+  });
+
+  it("redacts secrets from unexpected handler errors and returns isError", async () => {
+    const fakeMesh = {
+      search: vi.fn().mockRejectedValue(new Error("boom Bearer super-secret-tok api_key=abc123")),
+      fetch: vi.fn(),
+      getProvidersStatus: vi.fn(),
+    } as unknown as SearchMesh;
+
+    const client = await connectServer(fakeMesh);
+    const res = parseJsonResult<{ error: string }>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "trigger error" },
+      }),
+    );
+
+    expect(res.isError).toBe(true);
+    expect(res.payload.error).not.toContain("super-secret-tok");
+    expect(res.payload.error).not.toContain("abc123");
+    expect(res.payload.error).toContain("Bearer [REDACTED]");
+    expect(res.payload.error).toContain("api_key=[REDACTED]");
+  });
+});

@@ -1,0 +1,17 @@
+/**
+ * 默认内置 Search / Fetch Provider 注册表工厂。
+ */
+import { ProviderRegistry } from "../core/registry.js";
+import { createFetchProviders } from "./fetch/index.js";
+import { createSearchProviders } from "./search/index.js";
+
+export function createDefaultRegistry(): ProviderRegistry {
+  const registry = new ProviderRegistry();
+  for (const provider of createSearchProviders()) {
+    registry.registerSearch(provider);
+  }
+  for (const provider of createFetchProviders()) {
+    registry.registerFetch(provider);
+  }
+  return registry;
+}
