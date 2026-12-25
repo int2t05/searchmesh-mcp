@@ -1,18 +1,29 @@
 ## 变更摘要
 
-- 关联 Issue / Spec：
+- 关联 Issue / Spec：`Closes #`
 
 ## 风险评估（Merge Danger）
 
 - `Door`: `two-way` / `one-way`
 - `Blast Radius`: `low` / `medium` / `high`
-- 是否涉及四类高风险（权限 / 向模型传递数据 / 数据清理 / 宿主注入）：`否` / `是`
+- 是否涉及四类高风险（权限 / 向模型传递数据 / 缓存或数据清理 / 宿主注入）：`否` / `是`
 
 ## Evidence
 
 - [ ] `npm run verify`（含 `check:docs`、零警告 lint、类型检查、测试、构建）全绿
 - [ ] CI 全绿
-- [ ] 独立双轴 `code-review`（Standards + Spec）无阻塞项，未跳过必需审查
+- [ ] MCP `stdio` 真实调用验证输出（无 UI 变更时）或无头冒烟逐图验收（有 UI 变更时）
+
+## Code Review（独立双轴）
+
+- Reviewer（独立子代理）：
+- Standards 轴（含纯净审计 A–E）：`PASS` / `BLOCK`
+- Spec 轴（对照关联 Issue）：`PASS` / `BLOCK`
+- Blocking / Non-blocking 摘要：
+
+## ADR / 文档同步
+
+- [ ] 无长期决策变更，或已同步 `docs/adr/` 与 `GLOSSARY.md` 提案
 
 ## 纯净审计（A–E）
 

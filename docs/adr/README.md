@@ -10,4 +10,5 @@
 
 ## 索引
 
-（当前暂无已落盘 ADR，待需求与架构 `grilling` 完成后按需提案。）
+- [0001 — 极简工具面与默认回退优先](0001-minimal-tool-surface-and-fallback-first.md)
+- [0002 — 零原生依赖与纯内存运行态](0002-zero-native-dependency-memory-state.md)

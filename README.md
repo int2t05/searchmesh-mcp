@@ -16,5 +16,7 @@ npm run verify
 ## 协作文档
 
 - [AGENTS.md](AGENTS.md)
+- [GLOSSARY.md](GLOSSARY.md)
+- [docs/architecture.md](docs/architecture.md)
 - [CODING_STANDARDS.md](CODING_STANDARDS.md)
 - [docs/adr/README.md](docs/adr/README.md)
