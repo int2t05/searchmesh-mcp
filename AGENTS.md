@@ -13,7 +13,7 @@
 ## 工作流与技能加载（按阶段先 `read_file` 读取）
 
 **按会话意图双闭环分流**：
-- **想法 / Issue 会话**（记录想法、提/改/整理 Issue）：查重代码、现有 Spec 与 Open Issues（优先归入现有 Spec，同模块多张散票主动合并为 Spec）→ 边界未决必读 `grilling` 分轮提问 → 落盘/拆票/整理前**必先 `read_file` 读取 `to-spec` / `to-tickets`（整理存量必读 `triage`）** → 自动新建/更新/合并 Issue 并回贴「Issue 闭环状态」（新建 / 更新 / 关联 / 待提 ADR），不改业务代码。
+- **想法 / Issue 会话**（记录想法、提/改/整理 Issue）：查重代码、现有 Spec 与 Open Issues（优先归入现有 Spec，同模块多张散票主动合并为 Spec）→ 边界未决必读 `grilling` 分轮提问 → 落盘/拆票/整理前**必先 `read_file` 读取 `to-spec` / `to-tickets`（整理存量必读 `triage`）**并优先套用 `.github/ISSUE_TEMPLATE/` → 自动新建/更新/合并 Issue 并回贴「Issue 闭环状态」（新建 / 更新 / 关联 / 待提 ADR），不改业务代码。
 - **开发 / PR 会话**（实现 Issue、修 Bug、重构、提 PR）：按风险档执行下表 A–E（事件触发 F）。
 
 | 阶段 | 负责角色 | 必加载技能（按序） | 完成标准 |
@@ -22,7 +22,7 @@
 | **B. 架构 / 拆 Ticket** | 主 agent | `codebase-design` → `to-tickets` | Tickets（含阻塞边与父子关系）确认后再发布；对新决策起草 `docs/adr/` 或 `GLOSSARY.md` 提案，确认后再写入。 |
 | **C. 实现与单测** | 开发 agent（`codex` CLI `-s workspace-write` 优先，其次 `self` 子代理） | `codebase-design` → `tdd`（修 Bug 用 `diagnosing-bugs`） | 隔离 worktree 临时分支；最小改动 + 穿过窄接口（seam）的行为单测，返回改动摘要与测试输出。 |
 | **D. 独立双轴审查** | 独立审查子代理 | `code-review` | Standards 轴读 [CODING_STANDARDS.md](CODING_STANDARDS.md)（含第 4 节纯净审计 A–E），Spec 轴读关联 Issue；输出 Blocking / Non-blocking / 结论，严禁自审。 |
-| **E. 验证与 PR 交付** | 主 agent / 测试代理 | `pr` | `npm run verify` + CI 全绿；MCP 工具契约/传输变更附真实 `stdio` 调用输出；回写 PR `Code Review`、`ADR/文档同步`，关联 Issue 按模板逐行纯文本写 `Closes #<id>`。 |
+| **E. 验证与 PR 交付** | 主 agent / 测试代理 | `pr` | `npm run verify` + CI 全绿；MCP 工具契约/传输变更附真实 `stdio` 调用输出；优先按 `.github/pull_request_template.md` + `pr` 回写 `Code Review`、`ADR/文档同步`，关联 Issue 逐行纯文本写 `Closes #<id>`。 |
 | **F. 复盘** | 主 agent | `retro` | 重复犯错、CI 失败、人工纠正或高成本任务触发；将教训下沉为确定性检查或删减冗余规则。 |
 
 **Smart Zone**：Spec 冻结后执行 `/compact`。每张 Ticket 使用全新 agent 上下文和独立 worktree，通过 Issue、commit 和文件路径交接。
@@ -53,6 +53,6 @@
 - 架构设计：[docs/architecture.md](docs/architecture.md)
 - 编码规范与纯净审计：[CODING_STANDARDS.md](CODING_STANDARDS.md)
 - 架构决策记录：[docs/adr/README.md](docs/adr/README.md)
-- PR 模板：[.github/pull_request_template.md](.github/pull_request_template.md)
+- Issue / PR 模板：[Issue 模板](.github/ISSUE_TEMPLATE/) · [PR 模板](.github/pull_request_template.md)
 - CI 工作流：[.github/workflows/ci.yml](.github/workflows/ci.yml)
 - 自动发布与发版清单：[.github/workflows/release.yml](.github/workflows/release.yml) · [CHANGELOG.md](CHANGELOG.md)（发版同步 `package.json`、`src/core/meta.ts`、`CHANGELOG.md` 后推 `v*` tag 走 OIDC）
