@@ -17,7 +17,7 @@ _Avoid_: Strategy, routing type, mode flag
 _Avoid_: Price level, billing plan
 
 **Degradation Reason**:
-高优先级 **Provider** 被跳过或调用失败时返回给调用方的结构化原因标识（如 `missing_key`、`timeout`、`rate_limited`、`circuit_open`、`empty_results`、`http_error`、`blocked_url`）。
+高优先级 **Provider** 被跳过或调用失败时返回给调用方的结构化原因标识，完整枚举为 `missing_key`、`timeout`、`rate_limited`、`circuit_open`、`empty_results`、`http_error`、`blocked_url`、`network_error`、`invalid_response`、`skipped_paid`。
 _Avoid_: Fallback error, skip message
 
 **Circuit Breaker**:

@@ -8,6 +8,8 @@ const RETIRED_TOKENS = ["degraded_reason", "核心业务功能尚未实现"];
 
 const ARCH_DOC = path.join(ROOT, "docs", "architecture.md");
 const CONFIG_FILE = path.join(ROOT, "src", "core", "config.ts");
+const META_FILE = path.join(ROOT, "src", "core", "meta.ts");
+const PACKAGE_JSON = path.join(ROOT, "package.json");
 const SERVER_FILE = path.join(ROOT, "src", "server.ts");
 const ADR_DIR = path.join(ROOT, "docs", "adr");
 const ADR_README = path.join(ADR_DIR, "README.md");
@@ -30,8 +32,183 @@ function walkMarkdown(dir) {
   return results;
 }
 
+function parseFenceOpen(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  const char = marker[0];
+  // 按 CommonMark 规范，反引号 info string 不能包含反引号。
+  if (char === "`" && line.slice(match[0].length).includes("`")) {
+    return null;
+  }
+  return { char, length: marker.length };
+}
+
+function isFenceClose(line, fence) {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!match) return false;
+  const marker = match[1];
+  return marker[0] === fence.char && marker.length >= fence.length;
+}
+
 function stripFencedCode(content) {
-  return content.replace(/```[\s\S]*?```/g, "");
+  const lines = content.split(/\r?\n/);
+  const kept = [];
+  let activeFence = null;
+
+  for (const line of lines) {
+    if (activeFence === null) {
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        activeFence = opened;
+        continue;
+      }
+      kept.push(line);
+    } else if (isFenceClose(line, activeFence)) {
+      activeFence = null;
+    }
+  }
+
+  return kept.join("\n");
+}
+
+function stripInlineCode(content) {
+  let out = "";
+  let i = 0;
+  const len = content.length;
+
+  while (i < len) {
+    if (content[i] === "`") {
+      let tickCount = 0;
+      while (i + tickCount < len && content[i + tickCount] === "`") {
+        tickCount += 1;
+      }
+      const closer = "`".repeat(tickCount);
+      const end = content.indexOf(closer, i + tickCount);
+      if (end !== -1) {
+        out += " ";
+        i = end + tickCount;
+        continue;
+      }
+      out += closer;
+      i += tickCount;
+      continue;
+    }
+    out += content[i];
+    i += 1;
+  }
+
+  return out;
+}
+
+// 剥离 JS/TS 单行与块注释，同时保留单/双引号与模板字符串字面量（含 ${...} 嵌套）。
+function stripJsComments(source) {
+  let out = "";
+  let i = 0;
+  const len = source.length;
+  const templateBraceStack = [];
+
+  while (i < len) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < len && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
+        if (source[i] === "\n") out += "\n";
+        i += 1;
+      }
+      i += 2;
+      out += " ";
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = source[i];
+        out += c;
+        i += 1;
+        if (c === "\\" && i < len) {
+          out += source[i];
+          i += 1;
+          continue;
+        }
+        if (c === quote) break;
+      }
+      continue;
+    }
+
+    if (ch === "`") {
+      out += ch;
+      i += 1;
+      while (i < len) {
+        const c = source[i];
+        out += c;
+        i += 1;
+        if (c === "\\" && i < len) {
+          out += source[i];
+          i += 1;
+          continue;
+        }
+        if (c === "$" && source[i] === "{") {
+          out += "{";
+          i += 1;
+          templateBraceStack.push(1);
+          break;
+        }
+        if (c === "`") break;
+      }
+      continue;
+    }
+
+    if (templateBraceStack.length > 0) {
+      if (ch === "{") {
+        templateBraceStack[templateBraceStack.length - 1] += 1;
+      } else if (ch === "}") {
+        templateBraceStack[templateBraceStack.length - 1] -= 1;
+        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+          templateBraceStack.pop();
+          out += ch;
+          i += 1;
+          // 退出插值后继续扫描外层模板字符串剩余部分。
+          while (i < len) {
+            const c = source[i];
+            out += c;
+            i += 1;
+            if (c === "\\" && i < len) {
+              out += source[i];
+              i += 1;
+              continue;
+            }
+            if (c === "$" && source[i] === "{") {
+              out += "{";
+              i += 1;
+              templateBraceStack.push(1);
+              break;
+            }
+            if (c === "`") break;
+          }
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
 }
 
 function isExternalOrAnchorLink(rawTarget) {
@@ -46,15 +223,46 @@ function isExternalOrAnchorLink(rawTarget) {
 
 function extractSection(markdown, headingPrefix) {
   const lines = markdown.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.trimStart().startsWith(headingPrefix));
+  let activeFence = null;
+  let start = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (activeFence === null) {
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        activeFence = opened;
+        continue;
+      }
+      if (line.trimStart().startsWith(headingPrefix)) {
+        start = i;
+        break;
+      }
+    } else if (isFenceClose(line, activeFence)) {
+      activeFence = null;
+    }
+  }
+
   if (start === -1) {
     return null;
   }
+
   let end = lines.length;
+  activeFence = null;
   for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^##\s+/.test(lines[i])) {
-      end = i;
-      break;
+    const line = lines[i];
+    if (activeFence === null) {
+      const opened = parseFenceOpen(line);
+      if (opened !== null) {
+        activeFence = opened;
+        continue;
+      }
+      if (/^##\s+/.test(line)) {
+        end = i;
+        break;
+      }
+    } else if (isFenceClose(line, activeFence)) {
+      activeFence = null;
     }
   }
   return lines.slice(start + 1, end).join("\n");
@@ -108,35 +316,43 @@ function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
 }
 
 function extractConfigEnvVars(source) {
+  const stripped = stripJsComments(source);
   const vars = new Set();
   const helperOrBracketPattern =
-    /(?:read(?:OptionalString|HttpBaseUrl|Order|BoundedInt)\s*\(\s*env\s*,\s*|env\[\s*)["']([A-Z][A-Z0-9_]+)["']/g;
+    /(?:\bread[A-Z]\w*\s*\(\s*env\s*,\s*|env\[\s*)["']([A-Z][A-Z0-9_]+)["']/g;
   const dotPattern = /\benv\.([A-Z][A-Z0-9_]+)\b/g;
 
   let match;
-  while ((match = helperOrBracketPattern.exec(source)) !== null) {
+  while ((match = helperOrBracketPattern.exec(stripped)) !== null) {
     vars.add(match[1]);
   }
-  while ((match = dotPattern.exec(source)) !== null) {
+  while ((match = dotPattern.exec(stripped)) !== null) {
     vars.add(match[1]);
   }
   return vars;
 }
 
 function extractRegisteredTools(source) {
+  const stripped = stripJsComments(source);
   const tools = new Set();
   const toolPattern = /\.registerTool\(\s*["']([^"']+)["']/g;
 
   let match;
-  while ((match = toolPattern.exec(source)) !== null) {
+  while ((match = toolPattern.exec(stripped)) !== null) {
     tools.add(match[1]);
   }
   return tools;
 }
 
+function extractMetaVersion(source) {
+  const stripped = stripJsComments(source);
+  const match = /\bexport\s+const\s+PACKAGE_VERSION\s*=\s*["']([^"']+)["']/.exec(stripped);
+  return match ? match[1] : null;
+}
+
 function extractIndexedAdrs(readmeContent) {
   const indexed = new Set();
-  const withoutCode = stripFencedCode(readmeContent);
+  const withoutCode = stripInlineCode(stripFencedCode(readmeContent));
   LINK_PATTERN.lastIndex = 0;
 
   let match;
@@ -167,8 +383,8 @@ for (const file of walkMarkdown(ROOT)) {
     }
   }
 
-  // 跳过 fenced code block，避免把示例链接误报为死链
-  const withoutCode = stripFencedCode(content);
+  // 跳过 fenced code block 与行内反引号，避免把示例链接误报为死链
+  const withoutCode = stripInlineCode(stripFencedCode(content));
   LINK_PATTERN.lastIndex = 0;
   let match;
   while ((match = LINK_PATTERN.exec(withoutCode)) !== null) {
@@ -225,6 +441,22 @@ const adrFiles = new Set(
 const indexedAdrs = extractIndexedAdrs(readFileSync(ADR_README, "utf8"));
 diffSets("ADR index", "docs/adr/", adrFiles, "docs/adr/README.md", indexedAdrs, errors);
 
+// 2d. 版本号单点一致性校验（package.json vs src/core/meta.ts）
+const pkgJson = JSON.parse(readFileSync(PACKAGE_JSON, "utf8"));
+const packageVersion = typeof pkgJson.version === "string" ? pkgJson.version : null;
+const metaVersion = extractMetaVersion(readFileSync(META_FILE, "utf8"));
+if (!packageVersion) {
+  errors.push("package.json: missing string field \"version\"");
+}
+if (!metaVersion) {
+  errors.push("src/core/meta.ts: missing exported PACKAGE_VERSION string literal");
+}
+if (packageVersion && metaVersion && packageVersion !== metaVersion) {
+  errors.push(
+    `version mismatch: package.json has "${packageVersion}", src/core/meta.ts has "${metaVersion}"`,
+  );
+}
+
 if (errors.length > 0) {
   console.error("Spec/doc checks failed:");
   for (const err of errors) {
@@ -234,5 +466,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `check:docs OK (env=${configEnvVars.size}, tools=${serverTools.size}, adrs=${adrFiles.size})`,
+  `check:docs OK (version=${packageVersion}, env=${configEnvVars.size}, tools=${serverTools.size}, adrs=${adrFiles.size})`,
 );

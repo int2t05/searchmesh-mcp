@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
@@ -207,6 +209,7 @@ function startLocalSmokeServer() {
       serverPort = address.port;
       resolve({
         baseUrl: `http://127.0.0.1:${serverPort}`,
+        port: serverPort,
         getArticleHits: () => articleHits,
         resetArticleHits: () => {
           articleHits = 0;
@@ -282,6 +285,265 @@ async function runEofExitSmoke() {
   assert.equal(result.stderr, "", `expected empty stderr on EOF, got: ${result.stderr}`);
 }
 
+function parseConnectTarget(rawTarget) {
+  if (!rawTarget) return null;
+  if (rawTarget.startsWith("[")) {
+    const close = rawTarget.indexOf("]");
+    if (close === -1 || rawTarget[close + 1] !== ":") return null;
+    const host = rawTarget.slice(1, close).toLowerCase();
+    const port = Number(rawTarget.slice(close + 2));
+    return Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+  }
+  const sep = rawTarget.lastIndexOf(":");
+  if (sep === -1) return null;
+  const host = rawTarget.slice(0, sep).toLowerCase();
+  const port = Number(rawTarget.slice(sep + 1));
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+}
+
+function isAllowedProxyTarget(host, port, localPort) {
+  const normalizedHost = host.toLowerCase();
+  return (
+    (normalizedHost === PUBLIC_SMOKE_HOST && port === 80) ||
+    (normalizedHost === "127.0.0.1" && port === localPort)
+  );
+}
+
+// 纯离线正向代理：同时支持 HTTP 绝对 URL 转发与 CONNECT 隧道，仅放行本地 smokeServer 映射目标
+function startLocalProxyServer(localPort) {
+  const targets = [];
+  const activeSockets = new Set();
+
+  const server = http.createServer((req, res) => {
+    const rawTarget = req.url ?? "";
+    targets.push(rawTarget);
+
+    let targetUrl;
+    try {
+      targetUrl = new URL(rawTarget);
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain" });
+      res.end("invalid proxy target");
+      return;
+    }
+
+    const targetPort =
+      targetUrl.port.length > 0 ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80;
+    if (
+      targetUrl.protocol !== "http:" ||
+      !isAllowedProxyTarget(targetUrl.hostname, targetPort, localPort)
+    ) {
+      res.writeHead(403, { "content-type": "text/plain" });
+      res.end("blocked by offline smoke proxy");
+      return;
+    }
+
+    const forwardHeaders = { ...req.headers };
+    delete forwardHeaders["proxy-connection"];
+    delete forwardHeaders["proxy-authorization"];
+
+    const upstreamReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: localPort,
+        method: req.method,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        headers: forwardHeaders,
+        timeout: 5000,
+      },
+      (upstreamRes) => {
+        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+        upstreamRes.pipe(res);
+      },
+    );
+    upstreamReq.on("timeout", () => {
+      upstreamReq.destroy(new Error("offline proxy upstream timeout"));
+    });
+    upstreamReq.on("error", () => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "text/plain" });
+        res.end("proxy upstream error");
+      } else {
+        res.destroy();
+      }
+    });
+    req.pipe(upstreamReq);
+  });
+
+  server.on("connect", (req, clientSocket, head) => {
+    const rawTarget = req.url ?? "";
+    targets.push(`CONNECT ${rawTarget}`);
+    activeSockets.add(clientSocket);
+    clientSocket.once("close", () => activeSockets.delete(clientSocket));
+
+    const parsed = parseConnectTarget(rawTarget);
+    if (parsed === null || !isAllowedProxyTarget(parsed.host, parsed.port, localPort)) {
+      clientSocket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
+
+    const upstreamSocket = net.connect(localPort, "127.0.0.1");
+    activeSockets.add(upstreamSocket);
+    upstreamSocket.once("close", () => activeSockets.delete(upstreamSocket));
+    upstreamSocket.setTimeout(5000, () => {
+      upstreamSocket.destroy(new Error("offline proxy tunnel timeout"));
+    });
+
+    const destroyBoth = () => {
+      clientSocket.destroy();
+      upstreamSocket.destroy();
+    };
+    clientSocket.on("error", destroyBoth);
+    upstreamSocket.on("error", () => {
+      if (!clientSocket.destroyed) {
+        clientSocket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+      }
+      destroyBoth();
+    });
+
+    upstreamSocket.once("connect", () => {
+      clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) {
+        upstreamSocket.write(head);
+      }
+      upstreamSocket.pipe(clientSocket);
+      clientSocket.pipe(upstreamSocket);
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address === null || typeof address === "string") {
+        reject(new Error("failed to bind local HTTP proxy server"));
+        return;
+      }
+      resolve({
+        proxyUrl: `http://127.0.0.1:${address.port}`,
+        getTargets: () => [...targets],
+        resetTargets: () => {
+          targets.length = 0;
+        },
+        close: () =>
+          new Promise((done) => {
+            for (const socket of activeSockets) {
+              socket.destroy();
+            }
+            server.closeAllConnections?.();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+function runLinkedomCjsSmoke() {
+  const require = createRequire(import.meta.url);
+  const { parseHTML } = require("linkedom");
+  const { document } = parseHTML(NESTED_HTML);
+  const paragraph = document.querySelector("p");
+  assert.ok(paragraph !== null, "CJS linkedom parseHTML lost nested <p>");
+  assert.ok(
+    (paragraph.textContent ?? "").includes("Deep nested paragraph survives safely"),
+    "CJS linkedom parseHTML returned unexpected nested text",
+  );
+}
+
+async function runProxyStdioSmoke(localServer) {
+  const proxyServer = await startLocalProxyServer(localServer.port);
+  try {
+    // 1. 不含 public.smoke.test 的 NO_PROXY + HTTP_PROXY（严禁设置 NODE_USE_ENV_PROXY）应命中代理
+    proxyServer.resetTargets();
+    await withStdioClient(
+      DIST_ENTRY,
+      {
+        HTTP_PROXY: proxyServer.proxyUrl,
+        NO_PROXY: "127.0.0.0/8",
+        SEARXNG_BASE_URL: `http://${PUBLIC_SMOKE_HOST}`,
+        SEARCHMESH_SEARCH_ORDER: "searxng",
+      },
+      async (client) => {
+        const searchResult = await client.callTool({
+          name: "web_search",
+          arguments: { query: "proxy smoke", max_results: 2, mode: "fallback" },
+        });
+        assert.ok(!searchResult.isError, "proxied searxng smoke search should succeed");
+        const payload = parseToolPayload(searchResult);
+        assert.deepEqual(payload.used_providers, ["searxng"]);
+        assert.equal(payload.results.length, 2, "expected max_results=2 via proxy");
+        assert.equal(payload.results[0].title, "SearXNG Smoke Result 1");
+      },
+    );
+    const proxiedTargets = proxyServer.getTargets();
+    assert.ok(
+      proxiedTargets.length > 0 && proxiedTargets.some((t) => t.includes(PUBLIC_SMOKE_HOST)),
+      `expected request to hit local HTTP proxy for ${PUBLIC_SMOKE_HOST}, got targets=${JSON.stringify(proxiedTargets)}`,
+    );
+
+    // 2. NO_PROXY: 127.0.0.0/8 下访问 127.0.0.1:<localPort> 应绕过代理直连
+    proxyServer.resetTargets();
+    await withStdioClient(
+      DIST_ENTRY,
+      {
+        HTTP_PROXY: proxyServer.proxyUrl,
+        NO_PROXY: "127.0.0.0/8",
+        SEARXNG_BASE_URL: localServer.baseUrl,
+        SEARCHMESH_SEARCH_ORDER: "searxng",
+      },
+      async (client) => {
+        const searchResult = await client.callTool({
+          name: "web_search",
+          arguments: { query: "no-proxy smoke", max_results: 2, mode: "fallback" },
+        });
+        assert.ok(!searchResult.isError, "NO_PROXY direct searxng search should succeed");
+        const payload = parseToolPayload(searchResult);
+        assert.deepEqual(payload.used_providers, ["searxng"]);
+        assert.equal(payload.results[0].title, "SearXNG Smoke Result 1");
+      },
+    );
+    assert.deepEqual(
+      proxyServer.getTargets(),
+      [],
+      `expected NO_PROXY=127.0.0.0/8 to bypass proxy, got targets=${JSON.stringify(proxyServer.getTargets())}`,
+    );
+
+    // 3. 即使未设置 NO_PROXY，web_fetch 访问回环与云元数据地址也必须在本地 SSRF 入口拦截且零代理命中
+    proxyServer.resetTargets();
+    localServer.resetArticleHits();
+    await withStdioClient(
+      DIST_ENTRY,
+      {
+        HTTP_PROXY: proxyServer.proxyUrl,
+      },
+      async (client) => {
+        const blockedUrls = [
+          `${localServer.baseUrl}/article`,
+          "http://169.254.169.254/latest/meta-data",
+        ];
+        for (const url of blockedUrls) {
+          const result = await client.callTool({ name: "web_fetch", arguments: { url } });
+          assert.equal(result.isError, true, `expected isError=true for blocked URL ${url}`);
+          const payload = parseToolPayload(result);
+          assert.equal(
+            payload.degraded?.[0]?.reason,
+            "blocked_url",
+            `expected blocked_url for ${url}, got ${JSON.stringify(payload.degraded)}`,
+          );
+        }
+      },
+    );
+    assert.deepEqual(
+      proxyServer.getTargets(),
+      [],
+      `SSRF-blocked URLs must not touch proxy, got targets=${JSON.stringify(proxyServer.getTargets())}`,
+    );
+    assert.equal(localServer.getArticleHits(), 0, "SSRF-blocked loopback fetch must not hit localServer");
+  } finally {
+    await proxyServer.close();
+  }
+}
+
 async function runLocalHttpSmoke(localServer) {
   const { baseUrl } = localServer;
 
@@ -342,6 +604,7 @@ async function runLocalHttpSmoke(localServer) {
   // 2a. /error-500 脱敏验证（assertHttpOk + SearchMesh 两条路径）
   const errResponse = await globalThis.fetch(`${baseUrl}/error-500`, {
     headers: { Authorization: `Bearer ${FAKE_SECRET}` },
+    signal: AbortSignal.timeout(5000),
   });
   let caughtMessage = "";
   try {
@@ -487,11 +750,15 @@ async function main() {
     await runDirectStdioSmoke();
     await runSymlinkStdioSmoke();
     await runEofExitSmoke();
+    runLinkedomCjsSmoke();
+    await runProxyStdioSmoke(localServer);
     await runLocalHttpSmoke(localServer);
   } finally {
     await localServer.close();
   }
-  console.log("smoke:stdio OK (direct, symlink, eof, searxng, error-500, slow, big, article, nested, redirect)");
+  console.log(
+    "smoke:stdio OK (direct, symlink, eof, linkedom-cjs, proxy, searxng, error-500, slow, big, article, nested, redirect)",
+  );
 }
 
 main().catch((err) => {

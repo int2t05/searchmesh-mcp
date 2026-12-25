@@ -24,8 +24,8 @@ flowchart LR
 
 | 工具 | 主要输入 | 输出要点 |
 | --- | --- | --- |
-| `web_search` | `query`、`max_results`（默认 5，上限 20）、`mode`（`fallback` \| `fuse` \| `free`，默认 `fallback`）、`freshness`、`include_domains`、`exclude_domains` | `results[]`（`title`、`url`、`snippet`、`provider`、`score`、`published_at`）、`used_providers`、`degraded`（`{ provider, reason }[]`）、`cache_hit` |
-| `web_fetch` | `url`、`format`（`markdown` \| `text`，默认 `markdown`）、`max_chars`（默认 20000）、`mode`（`fallback` \| `free`，默认 `fallback`） | `url`、`final_url`、`title`、`content`、`truncated`、`used_providers`、`degraded`、`cache_hit` |
+| `web_search` | `query`、`max_results`（默认 5，上限 20）、`mode`（`fallback` \| `fuse` \| `free`，默认 `fallback`）、`freshness`（`day` \| `week` \| `month` \| `year`，可选）、`include_domains`、`exclude_domains` | `results[]`（`title`、`url`、`snippet`、`provider`、`score`、`published_at`）、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`）、`cache_hit` |
+| `web_fetch` | `url`、`format`（`markdown` \| `text`，默认 `markdown`）、`max_chars`（默认 20000，范围 `100–200000`）、`mode`（`fallback` \| `free`，默认 `fallback`） | `url`、`final_url`、`title`、`content`、`truncated`、`used_providers`、`degraded`（`{ provider, reason, detail? }[]`；入口 SSRF 拦截时 `provider` 为 `"ssrf_guard"`）、`cache_hit` |
 | `providers_status` | 无（或可选 `kind: "search" \| "fetch"`） | 各 **Provider** 的 `id`、`kind`、`cost_tier`、`configured`、`available`、`circuit_state`、`rate_limit_qps`、`priority` |
 
 ## 模块与窄接口（Seam）
@@ -37,8 +37,8 @@ flowchart LR
   - `fuse`（仅 `web_search`）：并发调用最多 `SEARCHMESH_FUSE_MAX_PROVIDERS`（默认 2）个可用源；任一源失败时从后续候选补位；按 `Normalized URL` 去重后以 RRF（`k = 60`）合并排序。
   - `free`：排除 `pay_per_use` **Provider**（如 `deepseek`），按剩余顺序执行 `fallback`。
 - **`Resilience`**：依据 [ADR 0002](adr/0002-zero-native-dependency-memory-state.md)，全部纯内存实现：
-  - LRU + TTL 缓存（按规范化请求键缓存成功结果，不缓存瞬时错误）。
-  - 每 **Provider** 滑动窗口限流（如 DeepSeek 默认 5 QPS）。
+  - LRU + TTL 缓存（search 与 fetch 共享 `SEARCHMESH_CACHE_MAX_ENTRIES` 总上限，按规范化请求键缓存成功结果，不缓存瞬时错误）。
+  - 每 **Provider** 滑动窗口限流（如 DeepSeek 默认 5 QPS；`jina` 无 Key 1 QPS，配置 `JINA_API_KEY` 后 5 QPS）。
   - 连续失败熔断（默认连续失败 3 次开启冷却 60 秒，冷却结束后半开试探）。
 - **`Config`**：集中读取环境变量与默认值，严禁在适配器或日志中散落 `process.env` 读取或输出密钥。
 
@@ -49,9 +49,11 @@ flowchart LR
 | 能力 | 默认顺序 | **Cost Tier** 分布 |
 | --- | --- | --- |
 | Search | `exa` → `tavily` → `brave` → `deepseek` → `searxng` → `duckduckgo` | `exa`/`tavily`/`brave`：`free_key`；`deepseek`：`pay_per_use`（0.75 USD / 1k，独立 `POST /v1/tools/search`）；`searxng`/`duckduckgo`：`free_keyless` |
-| Fetch | `firecrawl` → `jina` → `deepseek` → `readability` | `firecrawl`：`free_key`；`jina`：`free_key`（无 Key 时亦可低频调用）；`deepseek`：`pay_per_use`（0.75 USD / 1k，独立 `POST /v1/tools/fetch`）；`readability`：`free_keyless` |
+| Fetch | `firecrawl` → `jina` → `deepseek` → `readability` | `firecrawl`：`free_key`；`jina`：`free_key`（无 Key 时 1 QPS 低频调用，配置 `JINA_API_KEY` 后本地限流提升至 5 QPS）；`deepseek`：`pay_per_use`（0.75 USD / 1k，独立 `POST /v1/tools/fetch`）；`readability`：`free_keyless` |
 
-> `searxng` 仅在配置 `SEARXNG_BASE_URL` 后视为已启用。顺序可通过 `SEARCHMESH_SEARCH_ORDER` / `SEARCHMESH_FETCH_ORDER` 逗号分隔覆盖。
+> `searxng` 仅在配置 `SEARXNG_BASE_URL` 后视为已启用。顺序可通过 `SEARCHMESH_SEARCH_ORDER` / `SEARCHMESH_FETCH_ORDER` 逗号分隔覆盖：指定顺序置前，未列出的已注册源按默认顺序追加末尾。
+
+搜索过滤条件透传：`brave`、`deepseek`、`searxng` 与 `duckduckgo` 通过查询操作符（`site:`/`-site:`、`after:`）或上游参数（`freshness`、`time_range`、`df`）透传过滤条件；聚合层返回前还会统一按 `include_domains` / `exclude_domains` 复核过滤结果。
 
 ## 环境变量契约（单点定义于配置模块）
 
@@ -62,14 +64,14 @@ flowchart LR
 | `BRAVE_API_KEY` | 启用 `brave` Search | 未设置（跳过） |
 | `DEEPSEEK_API_KEY` | 启用 `deepseek` Search / Fetch | 未设置（跳过） |
 | `FIRECRAWL_API_KEY` | 启用 `firecrawl` Fetch | 未设置（跳过） |
-| `JINA_API_KEY` | 提升 `jina` Fetch 限额（未设置也可走免费低频） | 可选 |
+| `JINA_API_KEY` | 提升 `jina` Fetch 限额（未设置时 1 QPS，设置后本地限流提升至 5 QPS） | 可选 |
 | `SEARXNG_BASE_URL` | 启用自托管 `searxng` Search | 未设置（跳过） |
-| `SEARCHMESH_SEARCH_ORDER` | 覆盖 Search 默认顺序 | 见上表 |
-| `SEARCHMESH_FETCH_ORDER` | 覆盖 Fetch 默认顺序 | 见上表 |
+| `SEARCHMESH_SEARCH_ORDER` | 覆盖 Search 顺序（指定置前，未列出源按默认顺序追加末尾） | 见上表 |
+| `SEARCHMESH_FETCH_ORDER` | 覆盖 Fetch 顺序（指定置前，未列出源按默认顺序追加末尾） | 见上表 |
 | `SEARCHMESH_REQUEST_TIMEOUT_MS` | 单次上游请求超时（ms） | `10000` |
 | `SEARCHMESH_FUSE_MAX_PROVIDERS` | `fuse` 模式并发源上限 | `2` |
 | `SEARCHMESH_CACHE_TTL_MS` | 内存结果缓存 TTL（ms） | `300000` |
-| `SEARCHMESH_CACHE_MAX_ENTRIES` | 内存 LRU 最大条数 | `200` |
+| `SEARCHMESH_CACHE_MAX_ENTRIES` | 内存 LRU 最大条数（search 与 fetch 共享总上限） | `200` |
 | `SEARCHMESH_MAX_FETCH_BYTES` | `web_fetch` 单响应体上限（bytes） | `5242880`（5 MiB） |
 | `HTTP_PROXY` | HTTP 出站代理（仅 `http:`/`https:`，大写优先、空白回退 `http_proxy`） | 未设置（直连） |
 | `HTTPS_PROXY` | HTTPS 出站代理（仅 `http:`/`https:`，大写优先、空白回退 `https_proxy`） | 未设置（直连） |
@@ -78,9 +80,9 @@ flowchart LR
 
 ## 安全边界
 
-- **SSRF 防护**：`web_fetch` 及本地 `readability` 直连抓取前校验协议仅限 `http:` / `https:`，解析 DNS 并拦截回环、私网（RFC 1918 / ULA）、链路本地与云元数据地址（如 `169.254.169.254`）；每次重定向后重新校验目标地址。
-- **资源上限**：所有外部 HTTP 请求必须绑定 `AbortSignal` 超时与流式字节上限，禁止无超时 `fetch`。
-- **凭证与脱敏**：任何错误消息、`Degradation Reason`、`providers_status` 输出与日志均禁止包含 API Key 或原始认证请求头。
+- **SSRF 防护**：`web_fetch` 及本地 `readability` 抓取前校验协议仅限 `http:` / `https:`，拒绝内嵌凭证与保留主机名，解析 DNS 并拦截回环、私网（RFC 1918 / ULA）、链路本地与云元数据地址（如 `169.254.169.254`）；入口拦截返回 `{ provider: "ssrf_guard", reason: "blocked_url" }`，每次重定向后重新校验目标地址。本地直连抓取通过连接期 DNS 固定消除 TOCTOU rebinding 窗口；启用 `HTTP_PROXY` / `HTTPS_PROXY`（或 `ALL_PROXY` 回退）代理时，本地校验后由代理侧完成最终出站解析。
+- **资源上限**：所有外部 HTTP 请求必须绑定 `AbortSignal` 超时与流式字节上限，禁止无超时 `fetch`；HTML 正文提取（`readability` / `duckduckgo`）另设 `MAX_HTML_CHARS = 1_000_000` 字符上限。
+- **凭证与脱敏**：任何错误消息、`Degradation Reason`、`providers_status` 输出与日志均禁止包含 API Key、代理 URL 内嵌凭证或原始认证请求头。
 
 ## 测试 Seam 与验证
 
