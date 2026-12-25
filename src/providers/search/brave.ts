@@ -9,44 +9,24 @@ import {
   readString,
 } from "../../core/http.js";
 import type {
+  Freshness,
   ProviderContext,
   ProviderSearchInput,
   ProviderSearchItem,
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
+import { parseHttpUrl } from "../../core/url.js";
+import { appendDomainOperators, clampInt, normalizeFreshness } from "./shared.js";
 
 const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
 
-const BRAVE_FRESHNESS_MAP: Readonly<Record<string, string>> = {
+const BRAVE_FRESHNESS_MAP: Readonly<Record<Freshness, string>> = {
   day: "pd",
   week: "pw",
   month: "pm",
   year: "py",
 };
-
-function clampResults(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function createBraveSearchProvider(): SearchProvider {
   return {
@@ -63,17 +43,17 @@ export function createBraveSearchProvider(): SearchProvider {
         throw new ProviderError("missing_key", "brave API key is not configured");
       }
 
-      const limit = clampResults(input.maxResults, 1, 20);
+      const limit = clampInt(input.maxResults, 1, 20);
       const endpoint = new URL(BRAVE_SEARCH_ENDPOINT);
-      endpoint.searchParams.set("q", input.query);
+      endpoint.searchParams.set(
+        "q",
+        appendDomainOperators(input.query, input.includeDomains, input.excludeDomains),
+      );
       endpoint.searchParams.set("count", String(limit));
 
-      const mappedFreshness =
-        input.freshness !== undefined
-          ? BRAVE_FRESHNESS_MAP[input.freshness.trim().toLowerCase()]
-          : undefined;
-      if (mappedFreshness !== undefined) {
-        endpoint.searchParams.set("freshness", mappedFreshness);
+      const normalizedFreshness = normalizeFreshness(input.freshness);
+      if (normalizedFreshness !== undefined) {
+        endpoint.searchParams.set("freshness", BRAVE_FRESHNESS_MAP[normalizedFreshness]);
       }
 
       const response = await ctx.fetch(endpoint.toString(), {

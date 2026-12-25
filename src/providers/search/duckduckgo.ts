@@ -5,43 +5,30 @@ import { parseHTML } from "linkedom";
 import { ProviderError } from "../../core/errors.js";
 import { assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
 import type {
+  Freshness,
   ProviderContext,
   ProviderSearchInput,
   ProviderSearchItem,
   SearchProvider,
 } from "../../core/types.js";
+import { parseHttpUrl } from "../../core/url.js";
+import { appendDomainOperators, normalizeFreshness, normalizeLimit } from "./shared.js";
 
 const DUCKDUCKGO_HTML_ENDPOINT = "https://html.duckduckgo.com/html/";
+// DuckDuckGo HTML 端点对非浏览器 UA 常直接触发 202；遇挑战仍按反爬特征直接降级。
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CHALLENGE_MARKER_PATTERN = /anomaly-modal|captcha/i;
 const MAX_HTML_CHARS = 1_000_000;
-
-function normalizeLimit(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 5;
-  }
-  return Math.max(1, Math.trunc(value));
-}
+const DUCKDUCKGO_FRESHNESS_MAP: Readonly<Record<Freshness, string>> = {
+  day: "d",
+  week: "w",
+  month: "m",
+  year: "y",
+};
 
 function normalizeWhitespace(value: string | null | undefined): string {
   return value ? value.replace(/\s+/g, " ").trim() : "";
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function isDuckDuckGoHost(hostname: string): boolean {
@@ -100,7 +87,14 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
     },
     async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
       const endpoint = new URL(DUCKDUCKGO_HTML_ENDPOINT);
-      endpoint.searchParams.set("q", input.query);
+      endpoint.searchParams.set(
+        "q",
+        appendDomainOperators(input.query, input.includeDomains, input.excludeDomains),
+      );
+      const normalizedFreshness = normalizeFreshness(input.freshness);
+      if (normalizedFreshness !== undefined) {
+        endpoint.searchParams.set("df", DUCKDUCKGO_FRESHNESS_MAP[normalizedFreshness]);
+      }
 
       const response = await ctx.fetch(endpoint.toString(), {
         method: "GET",

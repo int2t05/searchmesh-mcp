@@ -16,45 +16,22 @@ import type {
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
+import { parseHttpUrl } from "../../core/url.js";
+import {
+  appendDomainOperators,
+  clampInt,
+  toFreshnessDateString,
+  truncateText,
+} from "./shared.js";
 
 const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
 const MAX_SNIPPET_LENGTH = 500;
-
-function clampResults(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function truncateSnippet(text: string): string {
-  if (text.length <= MAX_SNIPPET_LENGTH) {
-    return text;
-  }
-  return `${text.slice(0, MAX_SNIPPET_LENGTH - 3)}...`;
-}
 
 function extractSnippet(item: Record<string, unknown>): string {
   for (const field of ["snippet", "summary", "content"]) {
     const value = readString(item, field)?.trim();
     if (value !== undefined && value.length > 0) {
-      return truncateSnippet(value);
+      return truncateText(value, MAX_SNIPPET_LENGTH);
     }
   }
   return "";
@@ -75,7 +52,13 @@ export function createDeepseekSearchProvider(): SearchProvider {
         throw new ProviderError("missing_key", "deepseek API key is not configured");
       }
 
-      const limit = clampResults(input.maxResults, 1, 50);
+      const limit = clampInt(input.maxResults, 1, 50);
+      // DeepSeek /v1/tools/search 无独立域名与时间字段，通过官方查询操作符透传。
+      let query = appendDomainOperators(input.query, input.includeDomains, input.excludeDomains);
+      const afterDate = toFreshnessDateString(input.freshness, ctx.now?.() ?? Date.now());
+      if (afterDate !== undefined) {
+        query = `${query} after:${afterDate}`.trim();
+      }
       const response = await ctx.fetch(DEEPSEEK_SEARCH_ENDPOINT, {
         method: "POST",
         headers: {
@@ -84,7 +67,7 @@ export function createDeepseekSearchProvider(): SearchProvider {
           Accept: "application/json",
         },
         body: JSON.stringify({
-          query: input.query,
+          query,
           count: limit,
         }),
         signal: ctx.signal,

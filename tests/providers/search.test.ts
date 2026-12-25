@@ -9,6 +9,7 @@ import { createExaSearchProvider } from "../../src/providers/search/exa.js";
 import { createSearchProviders } from "../../src/providers/search/index.js";
 import { createSearxngSearchProvider } from "../../src/providers/search/searxng.js";
 import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
+import { readJsonBody, readRequestUrl } from "./helpers.js";
 
 function makeConfig(env: NodeJS.ProcessEnv = {}): SearchMeshConfig {
   return loadConfig(env);
@@ -18,24 +19,18 @@ function makeContext(
   fetchImpl: FetchLike,
   env: NodeJS.ProcessEnv = {},
   maxBytes = 1024 * 1024,
+  now?: () => number,
 ): ProviderContext {
-  return {
+  const ctx: ProviderContext = {
     config: makeConfig(env),
     fetch: fetchImpl,
     signal: new AbortController().signal,
     maxBytes,
   };
-}
-
-function readJsonBody(init?: RequestInit): unknown {
-  if (typeof init?.body !== "string") {
-    throw new Error("Expected string JSON request body");
+  if (now !== undefined) {
+    ctx.now = now;
   }
-  return JSON.parse(init.body) as unknown;
-}
-
-function readRequestUrl(input: RequestInfo | URL): string {
-  return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  return ctx;
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -208,7 +203,7 @@ describe("exa search provider", () => {
     expect("publishedAt" in items[1]!).toBe(false);
   });
 
-  it("钳制 numResults 在 1..20 且忽略非法 freshness", async () => {
+  it("钳制 numResults 在 1..20、忽略非法 freshness 并使用 ctx.now 计算 startPublishedDate", async () => {
     const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ results: [] })));
     const provider = createExaSearchProvider();
     await provider.search(
@@ -224,6 +219,16 @@ describe("exa search provider", () => {
       makeContext(fetchMock, { EXA_API_KEY: "k" }),
     );
     expect((readJsonBody(fetchMock.mock.calls[1]?.[1]) as Record<string, unknown>)["numResults"]).toBe(1);
+
+    await provider.search(
+      { query: "clock", maxResults: 5, freshness: "day" },
+      makeContext(fetchMock, { EXA_API_KEY: "k" }, 1024 * 1024, () =>
+        Date.parse("2026-12-25T12:00:00.000Z"),
+      ),
+    );
+    expect(
+      (readJsonBody(fetchMock.mock.calls[2]?.[1]) as Record<string, unknown>)["startPublishedDate"],
+    ).toBe("2026-12-24T12:00:00.000Z");
   });
 
   it("跳过非对象与非法 URL 条目，并在 text 短于上限或无摘要时正确回退", async () => {
@@ -476,6 +481,46 @@ describe("brave search provider", () => {
     ]);
   });
 
+  it("将合法 include/exclude 域名转换为 site:/-site: 操作符并过滤非法域名", async () => {
+    const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ web: { results: [] } })));
+    const provider = createBraveSearchProvider();
+    const ctx = makeContext(fetchMock, { BRAVE_API_KEY: "brave-k" });
+
+    await provider.search(
+      {
+        query: "brave api",
+        maxResults: 5,
+        includeDomains: ["a.com"],
+        excludeDomains: ["b.com"],
+      },
+      ctx,
+    );
+    expect(new URL(readRequestUrl(fetchMock.mock.calls[0]![0])).searchParams.get("q")).toBe(
+      "brave api site:a.com -site:b.com",
+    );
+
+    await provider.search(
+      {
+        query: "  brave api  ",
+        maxResults: 5,
+        includeDomains: [
+          "https://A.COM/docs?x=1",
+          ".b.com.",
+          "a.com",
+          'evil.com" OR site:secret.com',
+          "bad domain",
+          "   ",
+          "...",
+        ],
+        excludeDomains: ["http://C.COM/x", "bad..domain", "-bad.com"],
+      },
+      ctx,
+    );
+    expect(new URL(readRequestUrl(fetchMock.mock.calls[1]![0])).searchParams.get("q")).toBe(
+      "brave api (site:a.com OR site:b.com) -site:c.com",
+    );
+  });
+
   it("缺失 web 或 web.results 时返回空数组，非法结构或错误响应抛错", async () => {
     const secret = "brave-err-secret";
     const provider = createBraveSearchProvider();
@@ -647,6 +692,43 @@ describe("deepseek search provider", () => {
     ]);
   });
 
+  it("向 query 追加域名操作符与基于 ctx.now 的 after:YYYY-MM-DD", async () => {
+    const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ results: [] })));
+    const provider = createDeepseekSearchProvider();
+    const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: "ds-k" }, 1024 * 1024, () =>
+      Date.parse("2026-12-25T08:00:00.000Z"),
+    );
+
+    await provider.search(
+      {
+        query: "deepseek search",
+        maxResults: 5,
+        freshness: "week",
+        includeDomains: ["https://docs.a.com/guide", "b.com", 'bad"site:x'],
+        excludeDomains: ["spam.com", "bad host"],
+      },
+      ctx,
+    );
+    expect(readJsonBody(fetchMock.mock.calls[0]?.[1])).toEqual({
+      query: "deepseek search (site:docs.a.com OR site:b.com) -site:spam.com after:2026-12-18",
+      count: 5,
+    });
+
+    await provider.search(
+      {
+        query: "   ",
+        maxResults: 5,
+        freshness: "decade" as unknown as Freshness,
+        includeDomains: ["only.example.com"],
+      },
+      ctx,
+    );
+    expect(readJsonBody(fetchMock.mock.calls[1]?.[1])).toEqual({
+      query: "site:only.example.com",
+      count: 5,
+    });
+  });
+
   it("处理 429/500 脱敏错误与非法 JSON", async () => {
     const secret = "ds-err-secret";
     const provider = createDeepseekSearchProvider();
@@ -751,14 +833,22 @@ describe("searxng search provider", () => {
     const provider = createSearxngSearchProvider();
     const ctx = makeContext(fetchMock, { SEARXNG_BASE_URL: "https://search.local/" });
     const items = await provider.search(
-      { query: "self hosted", maxResults: 2, freshness: "day" },
+      {
+        query: "self hosted",
+        maxResults: 2,
+        freshness: "day",
+        includeDomains: ["https://A.ORG/path", "b.org"],
+        excludeDomains: ["ads.org", 'x" OR "y'],
+      },
       ctx,
     );
 
     const [rawUrl, init] = fetchMock.mock.calls[0]!;
     const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe("https://search.local/search");
-    expect(parsedUrl.searchParams.get("q")).toBe("self hosted");
+    expect(parsedUrl.searchParams.get("q")).toBe(
+      "self hosted (site:a.org OR site:b.org) -site:ads.org",
+    );
     expect(parsedUrl.searchParams.get("format")).toBe("json");
     expect(parsedUrl.searchParams.get("time_range")).toBe("day");
     expect(init?.method).toBe("GET");
@@ -932,6 +1022,41 @@ describe("duckduckgo search provider", () => {
         snippet: "Second snippet",
       },
     ]);
+  });
+
+  it("透传域名操作符并映射 freshness 为 df=d|w|m|y", async () => {
+    const provider = createDuckduckgoSearchProvider();
+    const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(htmlResponse("<html></html>")));
+    const ctx = makeContext(fetchMock);
+
+    const expectedDf: Array<[Freshness, string]> = [
+      ["day", "d"],
+      ["week", "w"],
+      ["month", "m"],
+      ["year", "y"],
+    ];
+    for (const [freshness, df] of expectedDf) {
+      await provider.search(
+        {
+          query: "node mcp",
+          maxResults: 5,
+          freshness,
+          includeDomains: ["a.com", "https://b.com/docs", 'x" OR "y'],
+          excludeDomains: ["c.com"],
+        },
+        ctx,
+      );
+      const parsed = new URL(readRequestUrl(fetchMock.mock.calls.at(-1)![0]));
+      expect(parsed.searchParams.get("q")).toBe("node mcp (site:a.com OR site:b.com) -site:c.com");
+      expect(parsed.searchParams.get("df")).toBe(df);
+    }
+
+    await provider.search(
+      { query: "node mcp", maxResults: 5, freshness: "decade" as unknown as Freshness },
+      ctx,
+    );
+    const invalidParsed = new URL(readRequestUrl(fetchMock.mock.calls.at(-1)![0]));
+    expect(invalidParsed.searchParams.get("df")).toBeNull();
   });
 
   it("202 与无结果的反爬挑战页抛 http_error，不误杀含 captcha 的正常结果", async () => {

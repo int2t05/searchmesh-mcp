@@ -15,7 +15,7 @@ import type {
   ProviderFetchResult,
   SearchMeshConfig,
 } from "../../core/types.js";
-import { markdownToPlainText, normalizeWhitespace } from "./text.js";
+import { formatFetchContent } from "./text.js";
 
 const DEEPSEEK_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch";
 
@@ -59,10 +59,7 @@ export class DeepSeekFetchProvider implements FetchProvider {
     }
 
     const title = readString(payload, "title")?.trim() ?? "";
-    const content =
-      input.format === "text"
-        ? markdownToPlainText(rawContent)
-        : normalizeWhitespace(rawContent);
+    const content = formatFetchContent(rawContent, input.format);
 
     return { url: input.url, finalUrl: input.url, title, content };
   }

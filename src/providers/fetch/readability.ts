@@ -6,6 +6,7 @@ import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { ProviderError } from "../../core/errors.js";
 import { assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
+import { DEFAULT_USER_AGENT } from "../../core/meta.js";
 import { type DnsLookupFn, ssrfSafeFetch } from "../../core/ssrf.js";
 import type {
   FetchProvider,
@@ -16,7 +17,6 @@ import type {
 } from "../../core/types.js";
 import { markdownToPlainText, normalizeWhitespace } from "./text.js";
 
-const USER_AGENT = "searchmesh-mcp/0.1.0";
 const MAX_HTML_CHARS = 1_000_000;
 const ALLOWED_CONTENT_TYPES = new Set([
   "text/html",
@@ -73,7 +73,7 @@ export class ReadabilityFetchProvider implements FetchProvider {
       {
         method: "GET",
         headers: {
-          "User-Agent": USER_AGENT,
+          "User-Agent": DEFAULT_USER_AGENT,
           Accept:
             "text/html,application/xhtml+xml,text/markdown,text/plain,application/json;q=0.9,*/*;q=0.1",
         },

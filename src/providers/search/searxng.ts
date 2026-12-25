@@ -16,31 +16,8 @@ import type {
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
-
-const VALID_TIME_RANGES = new Set(["day", "week", "month", "year"]);
-
-function normalizeLimit(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 5;
-  }
-  return Math.max(1, Math.trunc(value));
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
-}
+import { parseHttpUrl } from "../../core/url.js";
+import { appendDomainOperators, normalizeFreshness, normalizeLimit } from "./shared.js";
 
 export function createSearxngSearchProvider(): SearchProvider {
   return {
@@ -58,12 +35,15 @@ export function createSearxngSearchProvider(): SearchProvider {
       }
 
       const endpoint = new URL(`${rawBaseUrl}/search`);
-      endpoint.searchParams.set("q", input.query);
+      endpoint.searchParams.set(
+        "q",
+        appendDomainOperators(input.query, input.includeDomains, input.excludeDomains),
+      );
       endpoint.searchParams.set("format", "json");
 
-      const normalizedFreshness = input.freshness?.trim().toLowerCase();
-      if (normalizedFreshness !== undefined && VALID_TIME_RANGES.has(normalizedFreshness)) {
-        endpoint.searchParams.set("time_range", normalizedFreshness);
+      const timeRange = normalizeFreshness(input.freshness);
+      if (timeRange !== undefined) {
+        endpoint.searchParams.set("time_range", timeRange);
       }
 
       const response = await ctx.fetch(endpoint.toString(), {

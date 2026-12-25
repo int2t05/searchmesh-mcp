@@ -10,6 +10,7 @@ import {
   readString,
   readStringArray,
 } from "../../core/http.js";
+import { DEFAULT_USER_AGENT } from "../../core/meta.js";
 import type {
   ProviderContext,
   ProviderSearchInput,
@@ -17,59 +18,11 @@ import type {
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
+import { parseHttpUrl } from "../../core/url.js";
+import { clampInt, toFreshnessStartDate, truncateText } from "./shared.js";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
-const EXA_USER_AGENT = "searchmesh-mcp/0.1.0";
 const EXA_HIGHLIGHT_MAX_CHARS = 400;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const FRESHNESS_DAYS: Readonly<Record<string, number>> = {
-  day: 1,
-  week: 7,
-  month: 30,
-  year: 365,
-};
-
-function clampResults(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) {
-    return min;
-  }
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-
-function parseHttpUrl(raw: string | undefined): string | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function toStartPublishedDate(freshness: string | undefined): string | undefined {
-  if (freshness === undefined) {
-    return undefined;
-  }
-  const days = FRESHNESS_DAYS[freshness.trim().toLowerCase()];
-  if (days === undefined) {
-    return undefined;
-  }
-  return new Date(Date.now() - days * DAY_MS).toISOString();
-}
-
-function truncateText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) {
-    return text;
-  }
-  return `${text.slice(0, maxChars - 3)}...`;
-}
 
 function extractSnippet(item: Record<string, unknown>): string {
   const highlights = readStringArray(item, "highlights");
@@ -111,7 +64,7 @@ export function createExaSearchProvider(): SearchProvider {
         throw new ProviderError("missing_key", "exa API key is not configured");
       }
 
-      const limit = clampResults(input.maxResults, 1, 20);
+      const limit = clampInt(input.maxResults, 1, 20);
       // 不携带 contents 时 Exa 只返回 id/title/url，缺失摘要片段。
       const body: Record<string, unknown> = {
         query: input.query,
@@ -130,7 +83,7 @@ export function createExaSearchProvider(): SearchProvider {
         body["excludeDomains"] = input.excludeDomains;
       }
 
-      const startPublishedDate = toStartPublishedDate(input.freshness);
+      const startPublishedDate = toFreshnessStartDate(input.freshness, ctx.now?.() ?? Date.now());
       if (startPublishedDate !== undefined) {
         body["startPublishedDate"] = startPublishedDate;
       }
@@ -141,7 +94,7 @@ export function createExaSearchProvider(): SearchProvider {
           "x-api-key": apiKey,
           "Content-Type": "application/json",
           Accept: "application/json",
-          "User-Agent": EXA_USER_AGENT,
+          "User-Agent": DEFAULT_USER_AGENT,
         },
         body: JSON.stringify(body),
         signal: ctx.signal,
