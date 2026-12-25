@@ -5,7 +5,6 @@
 const TRACKING_PARAMS = new Set([
   "fbclid",
   "gclid",
-  "ref",
   "mc_cid",
   "mc_eid",
   "spm",
@@ -71,6 +70,22 @@ export function normalizeUrl(rawUrl: string): string {
   }
 
   return parsed.toString();
+}
+
+export function parseHttpUrl(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function extractHostname(rawUrl: string): string | undefined {

@@ -25,6 +25,7 @@ describe("loadConfig", () => {
     expect("firecrawlApiKey" in config).toBe(false);
     expect("jinaApiKey" in config).toBe(false);
     expect("searxngBaseUrl" in config).toBe(false);
+    expect("proxy" in config).toBe(false);
   });
 
   it("忽略纯空白值并去重收集所有非空 API Key 作为 secrets", () => {
@@ -107,5 +108,77 @@ describe("loadConfig", () => {
     expect(invalid.cacheTtlMs).toBe(DEFAULT_CONFIG_VALUES.cacheTtlMs);
     expect(invalid.cacheMaxEntries).toBe(DEFAULT_CONFIG_VALUES.cacheMaxEntries);
     expect(invalid.maxFetchBytes).toBe(DEFAULT_CONFIG_VALUES.maxFetchBytes);
+  });
+
+  it("解析代理环境变量时大写优先、空白回退小写，并在协议缺失时回退 ALL_PROXY", () => {
+    const upperWins = loadConfig({
+      HTTP_PROXY: "http://upper-http.local:8080",
+      http_proxy: "http://lower-http.local:8080",
+      HTTPS_PROXY: "   ",
+      https_proxy: "https://lower-https.local:8443",
+      NO_PROXY: "localhost,127.0.0.1",
+      no_proxy: "ignored.local",
+    });
+    expect(upperWins.proxy).toEqual({
+      httpProxy: "http://upper-http.local:8080",
+      httpsProxy: "https://lower-https.local:8443",
+      noProxy: "localhost,127.0.0.1",
+    });
+
+    const allFallback = loadConfig({
+      HTTP_PROXY: "http://only-http.local:8080",
+      all_proxy: "http://all-proxy.local:9090",
+      no_proxy: "127.0.0.0/8,.internal",
+    });
+    expect(allFallback.proxy).toEqual({
+      httpProxy: "http://only-http.local:8080",
+      httpsProxy: "http://all-proxy.local:9090",
+      noProxy: "127.0.0.0/8,.internal",
+    });
+
+    const allOnly = loadConfig({
+      ALL_PROXY: "http://upper-all.local:9090",
+      all_proxy: "http://lower-all.local:9090",
+    });
+    expect(allOnly.proxy).toEqual({
+      httpProxy: "http://upper-all.local:9090",
+      httpsProxy: "http://upper-all.local:9090",
+    });
+    expect("noProxy" in (allOnly.proxy ?? {})).toBe(false);
+  });
+
+  it("静默忽略 socks5 等非 http/https 协议与非法代理 URL，且仅有 NO_PROXY 时不写入 proxy", () => {
+    expect(
+      "proxy" in
+        loadConfig({
+          HTTP_PROXY: "socks5://127.0.0.1:1080",
+          HTTPS_PROXY: "not a url",
+          ALL_PROXY: "socks5h://127.0.0.1:1081",
+          NO_PROXY: "localhost",
+        }),
+    ).toBe(false);
+
+    const partialFallback = loadConfig({
+      HTTP_PROXY: "socks5://127.0.0.1:1080",
+      ALL_PROXY: "http://valid-all.local:8080",
+    });
+    expect(partialFallback.proxy).toEqual({
+      httpProxy: "http://valid-all.local:8080",
+      httpsProxy: "http://valid-all.local:8080",
+    });
+  });
+
+  it("将代理 URL 内嵌凭证的原文与解码值收集进 secrets，防止泄露", () => {
+    const config = loadConfig({
+      HTTP_PROXY: "http://alice%3A1:p%40ss@proxy.local:8080",
+      HTTPS_PROXY: "https://bob:secret-plain@proxy.local:8443",
+    });
+
+    expect(config.secrets).toContain("alice%3A1");
+    expect(config.secrets).toContain("alice:1");
+    expect(config.secrets).toContain("p%40ss");
+    expect(config.secrets).toContain("p@ss");
+    expect(config.secrets).toContain("bob");
+    expect(config.secrets).toContain("secret-plain");
   });
 });

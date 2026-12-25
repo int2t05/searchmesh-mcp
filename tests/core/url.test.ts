@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { extractHostname, matchesDomainFilter, normalizeUrl } from "../../src/core/url.js";
+import {
+  extractHostname,
+  matchesDomainFilter,
+  normalizeUrl,
+  parseHttpUrl,
+} from "../../src/core/url.js";
 
 describe("normalizeUrl", () => {
   it("规范化协议/主机大小写、默认端口、片段与非根路径末尾斜杠", () => {
@@ -11,16 +16,28 @@ describe("normalizeUrl", () => {
     expect(normalizeUrl("https://example.com:8443/api/")).toBe("https://example.com:8443/api");
   });
 
-  it("移除追踪参数并对剩余参数稳定排序", () => {
+  it("移除追踪参数并对剩余参数稳定排序，同时保留 ref 参数", () => {
     expect(
       normalizeUrl(
         "https://example.com/article?z=1&utm_source=x&fbclid=abc&gclid=def&ref=nav&mc_cid=1&mc_eid=2&spm=3&igshid=4&a=2&a=1&utm_campaign=c",
       ),
-    ).toBe("https://example.com/article?a=1&a=2&z=1");
+    ).toBe("https://example.com/article?a=1&a=2&ref=nav&z=1");
   });
 
   it("非法 URL 原样 trim 返回", () => {
     expect(normalizeUrl("  not a valid url  ")).toBe("not a valid url");
+  });
+});
+
+describe("parseHttpUrl", () => {
+  it("仅接受 http/https 协议并返回 trim 后字符串", () => {
+    expect(parseHttpUrl("  https://example.com/path?a=1  ")).toBe("https://example.com/path?a=1");
+    expect(parseHttpUrl("http://127.0.0.1:8080/")).toBe("http://127.0.0.1:8080/");
+    expect(parseHttpUrl(undefined)).toBeUndefined();
+    expect(parseHttpUrl("   ")).toBeUndefined();
+    expect(parseHttpUrl("ftp://example.com/file")).toBeUndefined();
+    expect(parseHttpUrl("javascript:alert(1)")).toBeUndefined();
+    expect(parseHttpUrl("not a url")).toBeUndefined();
   });
 });
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
 import { ProviderError } from "../../src/core/errors.js";
-import type { FetchLike, ProviderContext, SearchMeshConfig, SearchProvider } from "../../src/core/types.js";
+import type { FetchLike, Freshness, ProviderContext, SearchMeshConfig, SearchProvider } from "../../src/core/types.js";
 import { createBraveSearchProvider } from "../../src/providers/search/brave.js";
 import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
 import { createDuckduckgoSearchProvider } from "../../src/providers/search/duckduckgo.js";
@@ -212,7 +212,7 @@ describe("exa search provider", () => {
     const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ results: [] })));
     const provider = createExaSearchProvider();
     await provider.search(
-      { query: "clamp", maxResults: 99, freshness: "decade" },
+      { query: "clamp", maxResults: 99, freshness: "decade" as unknown as Freshness },
       makeContext(fetchMock, { EXA_API_KEY: "k" }),
     );
     const body = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
@@ -401,7 +401,7 @@ describe("tavily search provider", () => {
       ),
     );
     const edgeItems = await provider.search(
-      { query: "edge", maxResults: Number.NaN, freshness: "decade" },
+      { query: "edge", maxResults: Number.NaN, freshness: "decade" as unknown as Freshness },
       makeContext(edgeFetch, { TAVILY_API_KEY: secret }),
     );
     expect(edgeItems).toEqual([{ title: "", url: "https://example.com/min", snippet: "" }]);
@@ -537,7 +537,7 @@ describe("brave search provider", () => {
       ),
     );
     const edgeItems = await provider.search(
-      { query: "edge", maxResults: Number.NaN, freshness: "invalid" },
+      { query: "edge", maxResults: Number.NaN, freshness: "invalid" as unknown as Freshness },
       makeContext(edgeFetch, { BRAVE_API_KEY: secret }),
     );
     expect(edgeItems).toEqual([{ title: "", url: "https://example.org/minimal", snippet: "" }]);
@@ -818,7 +818,7 @@ describe("searxng search provider", () => {
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
     const edgeItems = await provider.search(
-      { query: "edge", maxResults: Number.NaN, freshness: "decade" },
+      { query: "edge", maxResults: Number.NaN, freshness: "decade" as unknown as Freshness },
       makeContext(
         () =>
           Promise.resolve(

@@ -1,0 +1,241 @@
+import http from "node:http";
+import net, { type AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import { createProxyFetch, shouldBypassProxy } from "../../src/core/proxy.js";
+
+function listen(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address() as AddressInfo | null;
+      if (addr === null) {
+        reject(new Error("Server address unavailable"));
+        return;
+      }
+      resolve(addr.port);
+    });
+  });
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+describe("shouldBypassProxy", () => {
+  it("支持空值、非法 URL 与通配符 *", () => {
+    expect(shouldBypassProxy("http://example.com/", undefined)).toBe(false);
+    expect(shouldBypassProxy("http://example.com/", " ,  , ")).toBe(false);
+    expect(shouldBypassProxy("http://example.com/", "*")).toBe(true);
+    expect(shouldBypassProxy("http://example.com/", "foo.local, *")).toBe(true);
+    expect(shouldBypassProxy("not-a-url", "*")).toBe(false);
+  });
+
+  it("支持精确域名、后缀域（含前导点与 *.）及可选端口限定", () => {
+    expect(shouldBypassProxy("http://internal.example.com/", "internal.example.com")).toBe(true);
+    expect(shouldBypassProxy("http://api.example.com/", ".example.com")).toBe(true);
+    expect(shouldBypassProxy("http://example.com/", ".example.com")).toBe(true);
+    expect(shouldBypassProxy("http://api.example.com/", "example.com")).toBe(true);
+    expect(shouldBypassProxy("http://badexample.com/", "example.com")).toBe(false);
+    expect(shouldBypassProxy("http://sub.foo.test/", "*.foo.test")).toBe(true);
+    expect(shouldBypassProxy("http://localhost:8080/a", "localhost:8080")).toBe(true);
+    expect(shouldBypassProxy("http://localhost:9090/a", "localhost:8080")).toBe(false);
+    expect(shouldBypassProxy("http://example.com/", "example.com:80")).toBe(true);
+    expect(shouldBypassProxy("https://example.com/", "example.com:443")).toBe(true);
+    expect(shouldBypassProxy("https://example.com/", "example.com:80")).toBe(false);
+  });
+
+  it("支持 IPv4 CIDR 匹配与非法项忽略", () => {
+    expect(shouldBypassProxy("http://127.0.0.1:8080/", "127.0.0.0/8")).toBe(true);
+    expect(shouldBypassProxy("http://10.20.30.40/", "10.0.0.0/8")).toBe(true);
+    expect(shouldBypassProxy("http://192.168.1.5/", "192.168.0.0/16")).toBe(true);
+    expect(shouldBypassProxy("http://172.16.0.1/", "172.16.0.0/12")).toBe(true);
+    expect(shouldBypassProxy("http://172.31.255.254/", "172.16.0.0/12")).toBe(true);
+    expect(shouldBypassProxy("http://172.32.0.1/", "172.16.0.0/12")).toBe(false);
+    expect(shouldBypassProxy("http://8.8.8.8/", "0.0.0.0/0")).toBe(true);
+    expect(
+      shouldBypassProxy("http://127.0.0.1/", "., 127.0.0.0/33, 127.0.0.0/-1, foo/8, 999.0.0.1/8"),
+    ).toBe(false);
+  });
+
+  it("支持 IPv6 精确、括号、端口与 CIDR 匹配", () => {
+    expect(shouldBypassProxy("http://[::1]:3000/", "[::1]")).toBe(true);
+    expect(shouldBypassProxy("http://[::1]:3000/", "::1")).toBe(true);
+    expect(shouldBypassProxy("http://[0:0:0:0:0:0:0:1]:3000/", "::1")).toBe(true);
+    expect(shouldBypassProxy("http://[::1]:3000/", "[::1]:3000")).toBe(true);
+    expect(shouldBypassProxy("http://[::1]:3001/", "[::1]:3000")).toBe(false);
+    expect(shouldBypassProxy("http://[2001:db8::1]/", "2001:db8::/32")).toBe(true);
+    expect(shouldBypassProxy("http://[2001:db9::1]/", "2001:db8::/32")).toBe(false);
+    expect(shouldBypassProxy("http://[::ffff:127.0.0.1]/", "::ffff:127.0.0.1/128")).toBe(true);
+    expect(shouldBypassProxy("http://[::1]/", "[::1]/129, [::1]bad, ::/0")).toBe(true);
+    expect(shouldBypassProxy("http://[::1]/", "[::1]/129, [::1]bad, [::1, [::1]:abc, ::2")).toBe(
+      false,
+    );
+  });
+});
+
+describe("createProxyFetch", () => {
+  const servers: http.Server[] = [];
+
+  afterEach(async () => {
+    while (servers.length > 0) {
+      const server = servers.pop();
+      if (server !== undefined) {
+        await closeServer(server);
+      }
+    }
+  });
+
+  it("通过 HTTP 代理转发 string/URL/Request 请求，并在 NO_PROXY CIDR 命中时绕过代理直连", async () => {
+    let targetHits = 0;
+    const proxyRequests: string[] = [];
+
+    const targetServer = http.createServer((req, res) => {
+      targetHits += 1;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        const payload: Record<string, unknown> = {
+          path: req.url,
+          method: req.method,
+        };
+        if (req.headers["x-test"] !== undefined) {
+          payload["header"] = req.headers["x-test"];
+        }
+        if (chunks.length > 0) {
+          payload["body"] = Buffer.concat(chunks).toString("utf8");
+        }
+        res.end(JSON.stringify(payload));
+      });
+    });
+    servers.push(targetServer);
+    const targetPort = await listen(targetServer);
+
+    // undici v7 ProxyAgent 默认对 http/https 均发起 CONNECT 隧道。
+    const proxyServer = http.createServer();
+    proxyServer.on("connect", (req, clientSocket, head) => {
+      const authority = req.url ?? "";
+      proxyRequests.push(authority);
+      const separator = authority.lastIndexOf(":");
+      const host = authority.slice(0, separator);
+      const port = Number(authority.slice(separator + 1));
+      const upstream = net.connect(port, host, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+    servers.push(proxyServer);
+    const proxyPort = await listen(proxyServer);
+
+    const proxied = createProxyFetch({
+      httpProxy: `http://127.0.0.1:${proxyPort}`,
+    });
+    try {
+      const resStr = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-str`, {
+        headers: new Headers({ "x-test": "str" }),
+      });
+      expect(await resStr.json()).toEqual({
+        path: "/from-str",
+        method: "GET",
+        header: "str",
+      });
+
+      const resUrl = await proxied.fetch(new URL(`http://127.0.0.1:${targetPort}/from-url`));
+      expect(await resUrl.json()).toEqual({
+        path: "/from-url",
+        method: "GET",
+      });
+
+      const req = new Request(`http://127.0.0.1:${targetPort}/from-req`, {
+        method: "POST",
+        headers: { "x-test": "req" },
+        body: "payload",
+      });
+      const resReq = await proxied.fetch(req);
+      expect(await resReq.json()).toEqual({
+        path: "/from-req",
+        method: "POST",
+        header: "req",
+        body: "payload",
+      });
+
+      const resBytes = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-bytes`, {
+        method: "POST",
+        body: new TextEncoder().encode("typed-array"),
+      });
+      expect(await resBytes.json()).toEqual({
+        path: "/from-bytes",
+        method: "POST",
+        body: "typed-array",
+      });
+
+      const resString = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-string`, {
+        method: "POST",
+        body: "plain-text",
+      });
+      expect(await resString.json()).toEqual({
+        path: "/from-string",
+        method: "POST",
+        body: "plain-text",
+      });
+    } finally {
+      await proxied.close();
+    }
+
+    expect(proxyRequests.length).toBeGreaterThanOrEqual(1);
+    expect(proxyRequests.every((authority) => authority === `127.0.0.1:${targetPort}`)).toBe(true);
+    const proxyCountAfterProxied = proxyRequests.length;
+    expect(targetHits).toBe(5);
+
+    const bypassed = createProxyFetch({
+      httpProxy: `http://127.0.0.1:${proxyPort}`,
+      noProxy: "127.0.0.0/8",
+    });
+    try {
+      const resDirect = await bypassed.fetch(`http://127.0.0.1:${targetPort}/direct`);
+      expect(await resDirect.json()).toEqual({
+        path: "/direct",
+        method: "GET",
+      });
+    } finally {
+      await bypassed.close();
+    }
+
+    expect(proxyRequests).toHaveLength(proxyCountAfterProxied);
+    expect(targetHits).toBe(6);
+  });
+
+  it("未配置对应协议代理时直连，且 close() 可干净释放", async () => {
+    let targetHits = 0;
+    const targetServer = http.createServer((_req, res) => {
+      targetHits += 1;
+      res.writeHead(200);
+      res.end("ok");
+    });
+    servers.push(targetServer);
+    const targetPort = await listen(targetServer);
+
+    const client = createProxyFetch({
+      httpsProxy: "http://127.0.0.1:1",
+    });
+    try {
+      const res = await client.fetch(`http://127.0.0.1:${targetPort}/no-http-proxy`);
+      expect(await res.text()).toBe("ok");
+      await expect(client.fetch("not-a-valid-url")).rejects.toThrow();
+    } finally {
+      await client.close();
+    }
+    expect(targetHits).toBe(1);
+  });
+});

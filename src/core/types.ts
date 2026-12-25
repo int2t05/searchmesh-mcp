@@ -30,6 +30,15 @@ export interface DegradationEntry {
   detail?: string;
 }
 
+export const FRESHNESS_VALUES = ["day", "week", "month", "year"] as const;
+export type Freshness = (typeof FRESHNESS_VALUES)[number];
+
+export interface ProxyConfig {
+  readonly httpProxy?: string;
+  readonly httpsProxy?: string;
+  readonly noProxy?: string;
+}
+
 export type FetchLike = typeof globalThis.fetch;
 
 export type Clock = () => number;
@@ -42,6 +51,7 @@ export interface SearchMeshConfig {
   readonly firecrawlApiKey?: string;
   readonly jinaApiKey?: string;
   readonly searxngBaseUrl?: string;
+  readonly proxy?: ProxyConfig;
   readonly searchOrder: readonly string[];
   readonly fetchOrder: readonly string[];
   readonly requestTimeoutMs: number;
@@ -58,12 +68,13 @@ export interface ProviderContext {
   fetch: FetchLike;
   signal: AbortSignal;
   maxBytes: number;
+  now?: Clock;
 }
 
 export interface ProviderSearchInput {
   query: string;
   maxResults: number;
-  freshness?: string;
+  freshness?: Freshness;
   includeDomains?: string[];
   excludeDomains?: string[];
 }
@@ -129,6 +140,7 @@ export interface SearchProvider {
   readonly kind: "search";
   readonly costTier: CostTier;
   readonly defaultRateLimitQps: number;
+  getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
   search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]>;
 }
@@ -138,6 +150,7 @@ export interface FetchProvider {
   readonly kind: "fetch";
   readonly costTier: CostTier;
   readonly defaultRateLimitQps: number;
+  getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
   fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult>;
 }

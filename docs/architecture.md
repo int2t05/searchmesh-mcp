@@ -71,6 +71,10 @@ flowchart LR
 | `SEARCHMESH_CACHE_TTL_MS` | 内存结果缓存 TTL（ms） | `300000` |
 | `SEARCHMESH_CACHE_MAX_ENTRIES` | 内存 LRU 最大条数 | `200` |
 | `SEARCHMESH_MAX_FETCH_BYTES` | `web_fetch` 单响应体上限（bytes） | `5242880`（5 MiB） |
+| `HTTP_PROXY` | HTTP 出站代理（仅 `http:`/`https:`，大写优先、空白回退 `http_proxy`） | 未设置（直连） |
+| `HTTPS_PROXY` | HTTPS 出站代理（仅 `http:`/`https:`，大写优先、空白回退 `https_proxy`） | 未设置（直连） |
+| `ALL_PROXY` | 对应协议代理未设置时的回退代理（仅 `http:`/`https:`，大写优先、空白回退 `all_proxy`） | 未设置 |
+| `NO_PROXY` | 代理绕过规则（`*`、域名/后缀、端口、IPv4/IPv6 CIDR，大写优先、空白回退 `no_proxy`） | 未设置 |
 
 ## 安全边界
 

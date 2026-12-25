@@ -5,10 +5,16 @@ import {
   DEFAULT_CONFIG_VALUES,
   DEFAULT_FETCH_ORDER,
   DEFAULT_SEARCH_ORDER,
+  type ProxyConfig,
   type SearchMeshConfig,
 } from "./types.js";
 
 const INTEGER_PATTERN = /^\d+$/;
+
+interface ParsedProxyEntry {
+  raw: string;
+  url: URL;
+}
 
 function readOptionalString(env: NodeJS.ProcessEnv, key: string): string | undefined {
   const raw = env[key]?.trim();
@@ -71,6 +77,41 @@ function readBoundedInt(
   return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback;
 }
 
+function parseProxyEntry(raw: string | undefined): ParsedProxyEntry | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return undefined;
+    }
+    return { raw, url };
+  } catch {
+    return undefined;
+  }
+}
+
+function collectProxySecrets(entry: ParsedProxyEntry | undefined, target: string[]): void {
+  if (entry === undefined) {
+    return;
+  }
+  for (const part of [entry.url.username, entry.url.password]) {
+    if (part.length === 0) {
+      continue;
+    }
+    target.push(part);
+    try {
+      const decoded = decodeURIComponent(part);
+      if (decoded !== part && decoded.length > 0) {
+        target.push(decoded);
+      }
+    } catch {
+      // 含非法百分号序列时保留原文即可。
+    }
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SearchMeshConfig {
   const exaApiKey = readOptionalString(env, "EXA_API_KEY");
   const tavilyApiKey = readOptionalString(env, "TAVILY_API_KEY");
@@ -80,12 +121,39 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SearchMeshConf
   const jinaApiKey = readOptionalString(env, "JINA_API_KEY");
   const searxngBaseUrl = readHttpBaseUrl(env, "SEARXNG_BASE_URL");
 
+  // 直接传入大写字面量键名，保证 scripts/check-docs.mjs 双向提取环境变量契约。
+  const rawHttpProxy =
+    readOptionalString(env, "HTTP_PROXY") ?? readOptionalString(env, "http_proxy");
+  const rawHttpsProxy =
+    readOptionalString(env, "HTTPS_PROXY") ?? readOptionalString(env, "https_proxy");
+  const rawAllProxy =
+    readOptionalString(env, "ALL_PROXY") ?? readOptionalString(env, "all_proxy");
+  const noProxy = readOptionalString(env, "NO_PROXY") ?? readOptionalString(env, "no_proxy");
+
+  const allProxy = parseProxyEntry(rawAllProxy);
+  const httpProxy = parseProxyEntry(rawHttpProxy) ?? allProxy;
+  const httpsProxy = parseProxyEntry(rawHttpsProxy) ?? allProxy;
+
+  const proxySecrets: string[] = [];
+  collectProxySecrets(httpProxy, proxySecrets);
+  collectProxySecrets(httpsProxy, proxySecrets);
+
+  const proxy: ProxyConfig | undefined =
+    httpProxy !== undefined || httpsProxy !== undefined
+      ? {
+          ...(httpProxy !== undefined ? { httpProxy: httpProxy.raw } : {}),
+          ...(httpsProxy !== undefined ? { httpsProxy: httpsProxy.raw } : {}),
+          ...(noProxy !== undefined ? { noProxy } : {}),
+        }
+      : undefined;
+
   const secrets = [
-    ...new Set(
-      [exaApiKey, tavilyApiKey, braveApiKey, deepseekApiKey, firecrawlApiKey, jinaApiKey].filter(
+    ...new Set([
+      ...[exaApiKey, tavilyApiKey, braveApiKey, deepseekApiKey, firecrawlApiKey, jinaApiKey].filter(
         (key): key is string => key !== undefined,
       ),
-    ),
+      ...proxySecrets,
+    ]),
   ];
 
   // exactOptionalPropertyTypes 下仅写入已配置的可选键，不填充 undefined。
@@ -97,6 +165,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SearchMeshConf
     ...(firecrawlApiKey !== undefined ? { firecrawlApiKey } : {}),
     ...(jinaApiKey !== undefined ? { jinaApiKey } : {}),
     ...(searxngBaseUrl !== undefined ? { searxngBaseUrl } : {}),
+    ...(proxy !== undefined ? { proxy } : {}),
     searchOrder: readOrder(env, "SEARCHMESH_SEARCH_ORDER", DEFAULT_SEARCH_ORDER),
     fetchOrder: readOrder(env, "SEARCHMESH_FETCH_ORDER", DEFAULT_FETCH_ORDER),
     requestTimeoutMs: readBoundedInt(
