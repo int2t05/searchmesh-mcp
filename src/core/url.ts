@@ -12,7 +12,7 @@ const TRACKING_PARAMS = new Set([
   "igshid",
 ]);
 
-function compareCodeUnits(a: string, b: string): number {
+export function compareCodeUnits(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;

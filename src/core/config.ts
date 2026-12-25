@@ -25,6 +25,13 @@ function readHttpBaseUrl(env: NodeJS.ProcessEnv, key: string): string | undefine
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       return undefined;
     }
+    // 拒绝内嵌凭证与 query/hash，防止密钥泄露和 /search 路径拼接错位。
+    if (parsed.username !== "" || parsed.password !== "") {
+      return undefined;
+    }
+    if (parsed.search !== "" || parsed.hash !== "") {
+      return undefined;
+    }
     return raw.replace(/\/+$/, "");
   } catch {
     return undefined;

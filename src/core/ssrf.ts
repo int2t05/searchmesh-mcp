@@ -147,11 +147,29 @@ function parseIpv6ToHextets(ip: string): Ipv6Hextets | undefined {
 function isBlockedIpv6(h: Ipv6Hextets): boolean {
   const [h0, h1, h2, h3, h4, h5, h6, h7] = h;
 
-  // :: 或 ::1
-  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0 && h6 === 0) {
-    if (h7 === 0 || h7 === 1) {
-      return true;
-    }
+  // IPv4-compatible (::/96，含 :: 与 ::1)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return true;
+  }
+  // IPv4-translated (::ffff:0:0:0/96)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+    return true;
+  }
+  // discard-only (100::/64)
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) {
+    return true;
+  }
+  // 6to4 (2002::/16)
+  if (h0 === 0x2002) {
+    return true;
+  }
+  // NAT64 local-use (64:ff9b:1::/48)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+    return true;
+  }
+  // Teredo (2001:0::/32) 与 Documentation (2001:db8::/32)
+  if (h0 === 0x2001 && (h1 === 0x0000 || h1 === 0x0db8)) {
+    return true;
   }
 
   // ULA (fc00::/7)、link-local (fe80::/10)、deprecated site-local (fec0::/10)、multicast (ff00::/8)
@@ -164,12 +182,8 @@ function isBlockedIpv6(h: Ipv6Hextets): boolean {
   if ((h0 & 0xff00) === 0xff00) {
     return true;
   }
-  // Documentation (2001:db8::/32)
-  if (h0 === 0x2001 && h1 === 0x0db8) {
-    return true;
-  }
 
-  // IPv4-mapped (::ffff:0:0/96) 与 NAT64 (64:ff9b::/96) 解包回 IPv4 复检。
+  // IPv4-mapped (::ffff:0:0/96) 与 NAT64 well-known (64:ff9b::/96) 解包回 IPv4 复检。
   const isIpv4Mapped =
     h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0xffff;
   const isNat64WellKnown =
@@ -221,9 +235,48 @@ async function defaultDnsLookup(hostname: string): Promise<DnsLookupAddress[]> {
   return records.map((record) => ({ address: record.address, family: record.family }));
 }
 
+async function lookupWithSignal(
+  lookup: DnsLookupFn,
+  hostname: string,
+  signal?: AbortSignal,
+): Promise<DnsLookupAddress[]> {
+  if (signal?.aborted) {
+    throw new ProviderError("timeout", "DNS lookup aborted");
+  }
+  if (signal === undefined) {
+    return lookup(hostname);
+  }
+
+  let lookupPromise: Promise<DnsLookupAddress[]>;
+  try {
+    lookupPromise = lookup(hostname);
+  } catch (err) {
+    return Promise.reject(err);
+  }
+  // 挂载空 rejection 处理器，避免 abort 先胜出后延迟 reject 触发 unhandledRejection。
+  lookupPromise.catch(() => undefined);
+
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      reject(new ProviderError("timeout", "DNS lookup timed out or aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    return await Promise.race([lookupPromise, abortPromise]);
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
 export async function assertSafePublicUrl(
   rawUrl: string,
   lookup: DnsLookupFn = defaultDnsLookup,
+  signal?: AbortSignal,
 ): Promise<URL> {
   let parsed: URL;
   try {
@@ -262,8 +315,11 @@ export async function assertSafePublicUrl(
 
   let addresses: DnsLookupAddress[];
   try {
-    addresses = await lookup(normalizedHost);
-  } catch {
+    addresses = await lookupWithSignal(lookup, normalizedHost, signal);
+  } catch (err) {
+    if (err instanceof ProviderError && err.reason === "timeout") {
+      throw err;
+    }
     throw new ProviderError("blocked_url", `DNS lookup failed for host: ${normalizedHost}`);
   }
 
@@ -295,7 +351,7 @@ export async function ssrfSafeFetch(
   let currentUrl = rawUrl;
 
   for (let redirects = 0; ; redirects += 1) {
-    const safeUrl = await assertSafePublicUrl(currentUrl, deps.lookup);
+    const safeUrl = await assertSafePublicUrl(currentUrl, deps.lookup, init.signal ?? undefined);
     // 注入式 FetchLike 与默认 DNS 解析间仍存在理论 DNS rebinding 窗口，保持接口可测不绑死 undici。
     const response = await deps.fetch(safeUrl.toString(), { ...init, redirect: "manual" });
 

@@ -10,4 +10,4 @@
 ## Consequences
 
 - 新增或调整底层 Provider 不会改变 MCP 对外工具契约，避免后续破坏性迁移。
-- 诊断信息（`used_providers`、`degraded_reason`）须随工具结果内联返回，供 Agent 判断结果可信度与是否需要切 `fuse`。
+- 诊断信息（`used_providers`、`degraded`）须随工具结果内联返回，供 Agent 判断结果可信度与是否需要切 `fuse`。

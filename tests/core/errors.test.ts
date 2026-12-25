@@ -40,17 +40,38 @@ describe("redactSecrets", () => {
     expect(redacted).toBe("key=[REDACTED] short=[REDACTED]");
   });
 
-  it("脱敏 Bearer token 与 x-api-key 样式凭证", () => {
-    const input =
-      'Authorization: Bearer live_tok.123, {"x-api-key": "abc-xyz"}, api_key=foo&q=bar';
-    const redacted = redactSecrets(input, []);
+  it("脱敏 Bearer、Authorization、x-api-key、X-Subscription-Token、token 与 URL 编码密钥", () => {
+    const rawSecret = "sec+ret/123=abc";
+    const encodedSecret = encodeURIComponent(rawSecret);
+    const input = [
+      "Authorization: Bearer live_tok.123",
+      "Authorization: Basic dXNlcjpwYXNz",
+      "Authorization: Token custom_tok_9",
+      '{"x-api-key": "abc-xyz"}',
+      "X-Subscription-Token: brave-secret-42",
+      'api_key=foo&token=my_tok_77&{"token": "json_tok_88"}',
+      `raw=${rawSecret} enc=${encodedSecret}`,
+    ].join(", ");
+    const redacted = redactSecrets(input, [rawSecret]);
 
     expect(redacted).not.toContain("live_tok.123");
+    expect(redacted).not.toContain("dXNlcjpwYXNz");
+    expect(redacted).not.toContain("custom_tok_9");
     expect(redacted).not.toContain("abc-xyz");
+    expect(redacted).not.toContain("brave-secret-42");
     expect(redacted).not.toContain("foo");
+    expect(redacted).not.toContain("my_tok_77");
+    expect(redacted).not.toContain("json_tok_88");
+    expect(redacted).not.toContain(rawSecret);
+    expect(redacted).not.toContain(encodedSecret);
     expect(redacted).toContain("Bearer [REDACTED]");
+    expect(redacted).toContain("Authorization: Basic [REDACTED]");
+    expect(redacted).toContain("Authorization: Token [REDACTED]");
     expect(redacted).toContain('"x-api-key": "[REDACTED]"');
-    expect(redacted).toContain("api_key=[REDACTED]&q=bar");
+    expect(redacted).toContain("X-Subscription-Token: [REDACTED]");
+    expect(redacted).toContain("api_key=[REDACTED]&token=[REDACTED]");
+    expect(redacted).toContain('"token": "[REDACTED]"');
+    expect(redacted).toContain("raw=[REDACTED] enc=[REDACTED]");
   });
 });
 

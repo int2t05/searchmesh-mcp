@@ -7,7 +7,10 @@ export const MAX_ERROR_DETAIL_LENGTH = 200;
 
 const REDACTED_PLACEHOLDER = "[REDACTED]";
 const BEARER_PATTERN = /\b(Bearer)\s+[^\s"',;)]+/gi;
-const API_KEY_PATTERN = /\b((?:x[-_])?api[-_]?key)(["']?\s*[:=]\s*["']?)([^\s"',;}&]+)/gi;
+const AUTHORIZATION_PATTERN =
+  /\b(Authorization["']?\s*[:=]\s*["']?(?:(?:Basic|Token|Digest|ApiKey|Bearer)\s+)?)([^\s"',;}&)]+)/gi;
+const CREDENTIAL_FIELD_PATTERN =
+  /\b((?:x[-_])?api[-_]?key|x[-_]subscription[-_]token|token)(["']?\s*[:=]\s*["']?)([^\s"',;}&)]+)/gi;
 
 export class ProviderError extends Error {
   readonly reason: DegradationReason;
@@ -34,17 +37,23 @@ export function isAbortOrTimeoutError(err: unknown): boolean {
 }
 
 export function redactSecrets(text: string, secrets: readonly string[]): string {
-  // 按长度降序替换，防止短 secret 先匹配导致长 secret 残留尾部。
-  const sortedSecrets = [...new Set(secrets.filter((secret) => secret.length > 0))].sort(
-    (a, b) => b.length - a.length,
-  );
+  // 同时纳入原文与 URL 编码形态，并按长度降序替换防止短串遮盖后残留尾部。
+  const expanded = secrets.flatMap((secret) => {
+    if (secret.length === 0) {
+      return [];
+    }
+    const encoded = encodeURIComponent(secret);
+    return encoded !== secret && encoded.length > 0 ? [secret, encoded] : [secret];
+  });
+  const sortedSecrets = [...new Set(expanded)].sort((a, b) => b.length - a.length);
 
   let redacted = text;
   for (const secret of sortedSecrets) {
     redacted = redacted.split(secret).join(REDACTED_PLACEHOLDER);
   }
   redacted = redacted.replace(BEARER_PATTERN, `$1 ${REDACTED_PLACEHOLDER}`);
-  redacted = redacted.replace(API_KEY_PATTERN, `$1$2${REDACTED_PLACEHOLDER}`);
+  redacted = redacted.replace(AUTHORIZATION_PATTERN, `$1${REDACTED_PLACEHOLDER}`);
+  redacted = redacted.replace(CREDENTIAL_FIELD_PATTERN, `$1$2${REDACTED_PLACEHOLDER}`);
   return redacted;
 }
 

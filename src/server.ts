@@ -5,12 +5,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { loadConfig } from "./core/config.js";
-import { redactSecrets } from "./core/errors.js";
 import { SearchMesh, type SearchMeshOptions } from "./core/mesh.js";
 import type { ProviderRegistry } from "./core/registry.js";
 import { assertSafePublicUrl, type DnsLookupFn } from "./core/ssrf.js";
 import type { Clock, DegradationEntry, FetchLike, SearchInput } from "./core/types.js";
-import { ReadabilityFetchProvider } from "./providers/fetch/readability.js";
 import { createDefaultRegistry } from "./providers/index.js";
 
 export const PACKAGE_NAME = "searchmesh-mcp";
@@ -94,26 +92,23 @@ function toJsonResult(payload: unknown, isError: boolean): CallToolResult {
   return result;
 }
 
-function toToolErrorResult(err: unknown): CallToolResult {
+function toToolErrorResult(err: unknown, mesh: SearchMesh): CallToolResult {
   const rawMessage = err instanceof Error ? err.message : String(err);
-  const message = redactSecrets(rawMessage, []);
+  const message = mesh.redactText(rawMessage);
   return toJsonResult({ error: message }, true);
 }
 
 export function createSearchMesh(options?: CreateSearchMeshOptions): SearchMesh {
   const config = loadConfig(options?.env);
-  const registry = options?.registry ?? createDefaultRegistry();
-
-  // 注入自定义 lookup 且未替换 registry 时，同步注入给本地 readability 以保证逐跳校验一致。
-  if (options?.registry === undefined && options?.lookup !== undefined) {
-    registry.registerFetch(new ReadabilityFetchProvider(options.lookup));
-  }
+  const registry =
+    options?.registry ??
+    createDefaultRegistry(options?.lookup !== undefined ? { lookup: options.lookup } : undefined);
 
   const meshOptions: SearchMeshOptions = {
     config,
     registry,
-    validateFetchUrl: async (url) => {
-      await assertSafePublicUrl(url, options?.lookup);
+    validateFetchUrl: async (url, signal) => {
+      await assertSafePublicUrl(url, options?.lookup, signal);
     },
   };
   if (options?.fetch !== undefined) {
@@ -172,7 +167,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
         };
         return toJsonResult(payload, output.usedProviders.length === 0);
       } catch (err) {
-        return toToolErrorResult(err);
+        return toToolErrorResult(err, mesh);
       }
     },
   );
@@ -207,7 +202,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
         };
         return toJsonResult(payload, output.usedProviders.length === 0);
       } catch (err) {
-        return toToolErrorResult(err);
+        return toToolErrorResult(err, mesh);
       }
     },
   );
@@ -236,7 +231,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
         };
         return toJsonResult(payload, false);
       } catch (err) {
-        return toToolErrorResult(err);
+        return toToolErrorResult(err, mesh);
       }
     },
   );

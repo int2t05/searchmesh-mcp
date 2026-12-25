@@ -383,14 +383,17 @@ describe("MCP Server", () => {
     expect(isErrorResult(underMinChars)).toBe(true);
   });
 
-  it("redacts secrets from unexpected handler errors and returns isError", async () => {
-    const fakeMesh = {
-      search: vi.fn().mockRejectedValue(new Error("boom Bearer super-secret-tok api_key=abc123")),
-      fetch: vi.fn(),
-      getProvidersStatus: vi.fn(),
-    } as unknown as SearchMesh;
+  it("redacts configured secrets and credential patterns from unexpected handler errors", async () => {
+    const configuredSecret = "exa-real-secret-value-987";
+    const mesh = createSearchMesh({
+      env: { EXA_API_KEY: configuredSecret },
+      lookup: PUBLIC_LOOKUP,
+    });
+    vi.spyOn(mesh, "search").mockRejectedValueOnce(
+      new Error(`boom ${configuredSecret} Bearer super-secret-tok api_key=abc123`),
+    );
 
-    const client = await connectServer(fakeMesh);
+    const client = await connectServer(mesh);
     const res = parseJsonResult<{ error: string }>(
       await client.callTool({
         name: "web_search",
@@ -399,9 +402,42 @@ describe("MCP Server", () => {
     );
 
     expect(res.isError).toBe(true);
+    expect(res.payload.error).not.toContain(configuredSecret);
     expect(res.payload.error).not.toContain("super-secret-tok");
     expect(res.payload.error).not.toContain("abc123");
+    expect(res.payload.error).toContain("boom [REDACTED]");
     expect(res.payload.error).toContain("Bearer [REDACTED]");
     expect(res.payload.error).toContain("api_key=[REDACTED]");
+  });
+
+  it("times out hanging DNS lookup cleanly under SEARCHMESH_REQUEST_TIMEOUT_MS", async () => {
+    const fetchStub = vi.fn<FetchLike>();
+    const hangingLookup: DnsLookupFn = () => new Promise(() => undefined);
+    const client = await createTestClient({
+      env: {
+        SEARCHMESH_FETCH_ORDER: "readability",
+        SEARCHMESH_REQUEST_TIMEOUT_MS: "25",
+      },
+      lookup: hangingLookup,
+      fetch: fetchStub,
+    });
+
+    interface FetchPayload {
+      used_providers: string[];
+      degraded: Array<{ provider: string; reason: string }>;
+    }
+
+    const res = parseJsonResult<FetchPayload>(
+      await client.callTool({
+        name: "web_fetch",
+        arguments: { url: "https://hanging.example.com/doc" },
+      }),
+    );
+
+    expect(res.isError).toBe(true);
+    expect(res.payload.used_providers).toEqual([]);
+    expect(res.payload.degraded[0]?.provider).toBe("ssrf_guard");
+    expect(res.payload.degraded[0]?.reason).toBe("timeout");
+    expect(fetchStub).not.toHaveBeenCalled();
   });
 });

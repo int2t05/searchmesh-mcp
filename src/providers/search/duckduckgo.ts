@@ -15,6 +15,7 @@ const DUCKDUCKGO_HTML_ENDPOINT = "https://html.duckduckgo.com/html/";
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CHALLENGE_MARKER_PATTERN = /anomaly-modal|captcha/i;
+const MAX_HTML_CHARS = 1_000_000;
 
 function normalizeLimit(value: number): number {
   if (!Number.isFinite(value)) {
@@ -113,7 +114,7 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
       if (response.status === 202) {
         await response.body?.cancel().catch(() => undefined);
         throw new ProviderError(
-          "blocked_url",
+          "http_error",
           "duckduckgo returned anti-bot challenge",
           response.status,
         );
@@ -121,12 +122,26 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
 
       await assertHttpOk(response, "duckduckgo", ctx.config.secrets);
       const html = await readResponseTextWithLimit(response, ctx.maxBytes);
-      const { document } = parseHTML(html);
+      // 限制 HTML 字符长度，降低 linkedom 在极长或深层嵌套文档上的解析开销。
+      if (html.length > MAX_HTML_CHARS) {
+        throw new ProviderError(
+          "invalid_response",
+          `HTML document exceeds maximum length of ${MAX_HTML_CHARS} characters`,
+        );
+      }
+
+      let document: Document;
+      try {
+        ({ document } = parseHTML(html));
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : "HTML parse failure";
+        throw new ProviderError("invalid_response", `Failed to parse HTML content: ${detail}`);
+      }
 
       const hasResultLinks = document.querySelectorAll(".result__a").length > 0;
       if (!hasResultLinks && CHALLENGE_MARKER_PATTERN.test(html)) {
         throw new ProviderError(
-          "blocked_url",
+          "http_error",
           "duckduckgo returned anti-bot challenge",
           response.status,
         );

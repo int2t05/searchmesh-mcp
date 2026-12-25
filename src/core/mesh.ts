@@ -1,7 +1,7 @@
 /**
  * SearchMesh 聚合路由器：收拢缓存、限流、熔断、SSRF 入口校验、回退与 RRF 融合。
  */
-import { ProviderError, toDegradationEntry } from "./errors.js";
+import { ProviderError, redactSecrets, toDegradationEntry } from "./errors.js";
 import { fuseSearchResults } from "./fusion.js";
 import { createTimeoutSignal } from "./http.js";
 import type { ProviderRegistry } from "./registry.js";
@@ -31,7 +31,7 @@ import type {
   SearchProvider,
   SearchResultItem,
 } from "./types.js";
-import { matchesDomainFilter, normalizeUrl } from "./url.js";
+import { compareCodeUnits, matchesDomainFilter, normalizeUrl } from "./url.js";
 
 export interface SearchMeshOptions {
   config: SearchMeshConfig;
@@ -56,12 +56,6 @@ interface SearchFailureOutcome {
 }
 
 type SearchInvokeOutcome = SearchBatchOutcome | SearchFailureOutcome;
-
-function compareCodeUnits(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
 
 function normalizeDomainsForKey(domains?: readonly string[]): string[] {
   if (domains === undefined || domains.length === 0) {
@@ -163,6 +157,16 @@ function isBlockedUrlError(err: unknown): boolean {
   return err instanceof ProviderError && err.reason === "blocked_url";
 }
 
+function appendCallerAborted(degraded: DegradationEntry[]): void {
+  if (!degraded.some((entry) => entry.provider === "caller")) {
+    degraded.push({
+      provider: "caller",
+      reason: "timeout",
+      detail: "Request aborted by caller",
+    });
+  }
+}
+
 function emptyFetchOutput(url: string, degraded: DegradationEntry[]): FetchOutput {
   return {
     url,
@@ -211,6 +215,10 @@ export class SearchMesh {
       breakerOptions.cooldownMs = options.cooldownMs;
     }
     this.breaker = new CircuitBreaker(breakerOptions);
+  }
+
+  redactText(text: string): string {
+    return redactSecrets(text, this.config.secrets);
   }
 
   async search(input: SearchInput, parentSignal?: AbortSignal): Promise<SearchOutput> {
@@ -266,6 +274,10 @@ export class SearchMesh {
     const degraded: DegradationEntry[] = [];
 
     for (const provider of candidates) {
+      if (parentSignal?.aborted) {
+        appendCallerAborted(degraded);
+        break;
+      }
       if (!this.tryAcquireProvider(provider, input.mode, degraded)) {
         continue;
       }
@@ -298,10 +310,13 @@ export class SearchMesh {
         this.fetchCache.set(cacheKey, cloneFetchOutput(output, false), this.now());
         return cloneFetchOutput(output, false);
       } catch (err) {
-        if (isBlockedUrlError(err)) {
-          // blocked_url 属目标策略拦截而非上游故障，释放探针并立即终止回退防止绕过 SSRF。
+        if (parentSignal?.aborted || isBlockedUrlError(err)) {
+          // 外部取消与目标 SSRF 拦截均非上游故障，释放可能占用的 half_open 探针，不污染熔断器。
           this.breaker.recordSuccess(provider.id);
           degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
+          if (parentSignal?.aborted) {
+            appendCallerAborted(degraded);
+          }
           return emptyFetchOutput(input.url, degraded);
         }
         this.breaker.recordFailure(provider.id, this.now());
@@ -344,6 +359,10 @@ export class SearchMesh {
     const degraded: DegradationEntry[] = [];
 
     for (let index = 0; index < candidates.length; index += 1) {
+      if (parentSignal?.aborted) {
+        appendCallerAborted(degraded);
+        break;
+      }
       const provider = candidates[index];
       if (provider === undefined) {
         continue;
@@ -385,7 +404,18 @@ export class SearchMesh {
     let nextIndex = 0;
 
     while (successful.length < targetCount) {
+      if (parentSignal?.aborted) {
+        appendCallerAborted(degraded);
+        if (inFlight.size > 0) {
+          await Promise.allSettled(inFlight);
+        }
+        break;
+      }
       while (inFlight.size + successful.length < targetCount && nextIndex < candidates.length) {
+        if (parentSignal?.aborted) {
+          appendCallerAborted(degraded);
+          break;
+        }
         const currentIndex = nextIndex;
         const candidate = candidates[currentIndex];
         nextIndex += 1;
@@ -462,7 +492,7 @@ export class SearchMesh {
       }
       return { ok: true, order, provider: provider.id, items: filtered };
     } catch (err) {
-      if (isBlockedUrlError(err)) {
+      if (parentSignal?.aborted || isBlockedUrlError(err)) {
         this.breaker.recordSuccess(provider.id);
       } else {
         this.breaker.recordFailure(provider.id, this.now());

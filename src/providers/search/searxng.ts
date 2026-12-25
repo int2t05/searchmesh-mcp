@@ -57,8 +57,7 @@ export function createSearxngSearchProvider(): SearchProvider {
         throw new ProviderError("missing_key", "searxng base URL is not configured");
       }
 
-      const normalizedBaseUrl = rawBaseUrl.replace(/\/+$/, "");
-      const endpoint = new URL(`${normalizedBaseUrl}/search`);
+      const endpoint = new URL(`${rawBaseUrl}/search`);
       endpoint.searchParams.set("q", input.query);
       endpoint.searchParams.set("format", "json");
 

@@ -698,4 +698,139 @@ describe("SearchMesh", () => {
     expect(second.usedProviders).toEqual([]);
     expect(calls).toBe(4);
   });
+
+  it("parentSignal 已取消或中途取消时中止回退/融合/抓取且不污染熔断器", async () => {
+    const firstSearch = vi.fn(async (_input: ProviderSearchInput, ctx: ProviderContext) => {
+      return await new Promise<ProviderSearchItem[]>((_resolve, reject) => {
+        ctx.signal.addEventListener("abort", () => {
+          reject(ctx.signal.reason);
+        });
+      });
+    });
+    const secondSearch = vi.fn(async () => [
+      { title: "Should Not Run", url: "https://second.test", snippet: "" },
+    ]);
+    const thirdSearch = vi.fn(async () => [
+      { title: "Should Not Run 3", url: "https://third.test", snippet: "" },
+    ]);
+    const firstFetch = vi.fn(async (_input: ProviderFetchInput, ctx: ProviderContext) => {
+      return await new Promise<ProviderFetchResult>((_resolve, reject) => {
+        ctx.signal.addEventListener("abort", () => {
+          reject(ctx.signal.reason);
+        });
+      });
+    });
+    const secondFetch = vi.fn(async () => ({
+      url: "https://example.com",
+      finalUrl: "https://example.com",
+      title: "No",
+      content: "should not run",
+    }));
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(makeSearchProvider({ id: "s1", handler: firstSearch }));
+    registry.registerSearch(makeSearchProvider({ id: "s2", handler: secondSearch }));
+    registry.registerSearch(makeSearchProvider({ id: "s3", handler: thirdSearch }));
+    registry.registerFetch(makeFetchProvider({ id: "f1", handler: firstFetch }));
+    registry.registerFetch(makeFetchProvider({ id: "f2", handler: secondFetch }));
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["s1", "s2", "s3"],
+        fetchOrder: ["f1", "f2"],
+        fuseMaxProviders: 1,
+        requestTimeoutMs: 5_000,
+      }),
+      registry,
+      failureThreshold: 1,
+      cooldownMs: 60_000,
+    });
+
+    // 1. 已取消的 parentSignal 不触发任何候选，仅记录一次 caller timeout。
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preSearch = await mesh.search(
+      { query: "pre-aborted", maxResults: 5, mode: "fallback" },
+      preAborted.signal,
+    );
+    expect(firstSearch).not.toHaveBeenCalled();
+    expect(secondSearch).not.toHaveBeenCalled();
+    expect(preSearch.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+
+    const preFetch = await mesh.fetch(
+      { url: "https://example.com", format: "markdown", maxChars: 100, mode: "fallback" },
+      preAborted.signal,
+    );
+    expect(firstFetch).not.toHaveBeenCalled();
+    expect(secondFetch).not.toHaveBeenCalled();
+    expect(preFetch.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+
+    // 2. search fallback 中途取消：立即停止后续候选，不把 s1 熔断为 open。
+    const midSearchAbort = new AbortController();
+    const midSearchPromise = mesh.search(
+      { query: "mid-abort-fallback", maxResults: 5, mode: "fallback" },
+      midSearchAbort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(firstSearch).toHaveBeenCalledTimes(1);
+    });
+    midSearchAbort.abort();
+    const midSearch = await midSearchPromise;
+    expect(secondSearch).not.toHaveBeenCalled();
+    expect(midSearch.usedProviders).toEqual([]);
+    expect(midSearch.degraded.filter((entry) => entry.provider === "caller")).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+    expect(mesh.getProvidersStatus("search")[0]?.circuitState).toBe("closed");
+
+    // 3. search fuse 中途取消：不继续补位 s2/s3，不污染熔断器。
+    const midFuseAbort = new AbortController();
+    const midFusePromise = mesh.search(
+      { query: "mid-abort-fuse", maxResults: 5, mode: "fuse" },
+      midFuseAbort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(firstSearch).toHaveBeenCalledTimes(2);
+    });
+    midFuseAbort.abort();
+    const midFuse = await midFusePromise;
+    expect(secondSearch).not.toHaveBeenCalled();
+    expect(thirdSearch).not.toHaveBeenCalled();
+    expect(midFuse.usedProviders).toEqual([]);
+    expect(midFuse.degraded.filter((entry) => entry.provider === "caller")).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+    expect(mesh.getProvidersStatus("search")[0]?.circuitState).toBe("closed");
+
+    // 4. fetch 中途取消：不调用 f2，不污染 f1 熔断器。
+    const midFetchAbort = new AbortController();
+    const midFetchPromise = mesh.fetch(
+      { url: "https://example.com", format: "markdown", maxChars: 100, mode: "fallback" },
+      midFetchAbort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(firstFetch).toHaveBeenCalledTimes(1);
+    });
+    midFetchAbort.abort();
+    const midFetch = await midFetchPromise;
+    expect(secondFetch).not.toHaveBeenCalled();
+    expect(midFetch.usedProviders).toEqual([]);
+    expect(midFetch.degraded.filter((entry) => entry.provider === "caller")).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+    expect(mesh.getProvidersStatus("fetch")[0]?.circuitState).toBe("closed");
+  });
+
+  it("redactText 脱敏已配置密钥（含 URL 编码）", () => {
+    const mesh = new SearchMesh({
+      config: createConfig({ secrets: ["sk-a/b+c"] }),
+      registry: new ProviderRegistry(),
+    });
+    const out = mesh.redactText(`raw=sk-a/b+c enc=${encodeURIComponent("sk-a/b+c")}`);
+    expect(out).toBe("raw=[REDACTED] enc=[REDACTED]");
+  });
 });

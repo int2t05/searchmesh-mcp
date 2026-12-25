@@ -17,8 +17,11 @@ export {
   type CreateSearchMeshOptions,
 } from "./server.js";
 
+let redact = (text: string): string => redactSecrets(text, []);
+
 async function main(): Promise<void> {
   const mesh = createSearchMesh();
+  redact = (text: string): string => mesh.redactText(text);
   const server = createMcpServer(mesh);
   const transport = new StdioServerTransport();
   await server.connect(transport);
@@ -40,7 +43,7 @@ function isDirectExecution(): boolean {
 if (isDirectExecution()) {
   main().catch((err: unknown) => {
     const raw = err instanceof Error ? (err.stack ?? err.message) : String(err);
-    process.stderr.write(`searchmesh-mcp failed to start: ${redactSecrets(raw, [])}\n`);
+    process.stderr.write(`searchmesh-mcp failed to start: ${redact(raw)}\n`);
     process.exitCode = 1;
   });
 }

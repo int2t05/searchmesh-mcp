@@ -99,6 +99,19 @@ describe("isBlockedIp", () => {
     expect(isBlockedIp("64:ff9b::93.184.216.34")).toBe(false);
     expect(isBlockedIp("64:ff9b::5db8:d822")).toBe(false);
 
+    // 额外保留 / 过渡 IPv6 网段：IPv4-compatible、IPv4-translated、6to4、NAT64 local-use、Teredo、discard-only。
+    for (const specialIpv6 of [
+      "::127.0.0.1",
+      "::169.254.169.254",
+      "::ffff:0:127.0.0.1",
+      "2002:7f00:1::",
+      "64:ff9b:1::1",
+      "2001:0::1",
+      "100::1",
+    ]) {
+      expect(isBlockedIp(specialIpv6), specialIpv6).toBe(true);
+    }
+
     expect(isBlockedIp("2606:2800:220:1:248:1893:25c8:1946")).toBe(false);
   });
 
@@ -202,6 +215,30 @@ describe("assertSafePublicUrl", () => {
     ]);
     const parsed = await assertSafePublicUrl("https://example.com/article", publicLookup);
     expect(parsed.toString()).toBe("https://example.com/article");
+  });
+
+  it("悬挂 DNS lookup 在 AbortSignal 触发时立刻抛 timeout 且不挂死", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const shouldNotRun = vi.fn<DnsLookupFn>();
+    await expect(
+      assertSafePublicUrl("https://example.com/pre", shouldNotRun, preAborted.signal),
+    ).rejects.toMatchObject({ reason: "timeout" });
+    expect(shouldNotRun).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    let rejectLate: ((reason?: unknown) => void) | undefined;
+    const hangingLookup: DnsLookupFn = () =>
+      new Promise((_resolve, reject) => {
+        rejectLate = reject;
+      });
+
+    const pending = assertSafePublicUrl("https://slow.example.com/", hangingLookup, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ reason: "timeout" });
+    // abort 胜出后延迟 reject 不应产生未捕获 rejection。
+    rejectLate?.(new Error("late dns failure"));
+    await Promise.resolve();
   });
 });
 

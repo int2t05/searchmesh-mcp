@@ -722,7 +722,7 @@ describe("duckduckgo search provider", () => {
     ]);
   });
 
-  it("202 与无结果的反爬挑战页干净抛 blocked_url，不误杀含 captcha 的正常结果", async () => {
+  it("202 与无结果的反爬挑战页抛 http_error，不误杀含 captcha 的正常结果", async () => {
     const provider = createDuckduckgoSearchProvider();
 
     await expect(
@@ -730,7 +730,7 @@ describe("duckduckgo search provider", () => {
         { query: "bot check", maxResults: 5 },
         makeContext(async () => htmlResponse("<html>challenge</html>", 202)),
       ),
-    ).rejects.toMatchObject({ reason: "blocked_url", statusCode: 202 });
+    ).rejects.toMatchObject({ reason: "http_error", statusCode: 202 });
 
     await expect(
       provider.search(
@@ -739,7 +739,7 @@ describe("duckduckgo search provider", () => {
           htmlResponse('<div class="anomaly-modal">Please solve captcha</div>', 200),
         ),
       ),
-    ).rejects.toMatchObject({ reason: "blocked_url", statusCode: 200 });
+    ).rejects.toMatchObject({ reason: "http_error", statusCode: 200 });
 
     const normalCaptchaTopic = await provider.search(
       { query: "what is captcha", maxResults: 5 },
@@ -751,6 +751,38 @@ describe("duckduckgo search provider", () => {
     );
     expect(normalCaptchaTopic).toHaveLength(1);
     expect(normalCaptchaTopic[0]?.url).toBe("https://example.com/captcha");
+  });
+
+  it("拒绝超长 HTML 并捕获 parseHTML 解析异常为 invalid_response", async () => {
+    const provider = createDuckduckgoSearchProvider();
+    const hugeHtml = `<html><body>${"a".repeat(1_000_001)}</body></html>`;
+    await expect(
+      provider.search(
+        { query: "huge", maxResults: 5 },
+        makeContext(async () => htmlResponse(hugeHtml), {}, 2_000_000),
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_response" });
+
+    vi.resetModules();
+    vi.doMock("linkedom", () => ({
+      parseHTML: () => {
+        throw new Error("boom parse");
+      },
+    }));
+    try {
+      const { createDuckduckgoSearchProvider: createMockedProvider } = await import(
+        "../../src/providers/search/duckduckgo.js"
+      );
+      await expect(
+        createMockedProvider().search(
+          { query: "bad html", maxResults: 5 },
+          makeContext(async () => htmlResponse("<html>broken</html>")),
+        ),
+      ).rejects.toMatchObject({ reason: "invalid_response" });
+    } finally {
+      vi.doUnmock("linkedom");
+      vi.resetModules();
+    }
   });
 
   it("处理 429/500 与响应体字节上限", async () => {

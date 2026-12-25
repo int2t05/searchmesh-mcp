@@ -48,10 +48,22 @@ describe("loadConfig", () => {
     expect(config.secrets).toEqual(["exa-secret", "ds-secret", "jina-secret"]);
   });
 
-  it("SEARXNG_BASE_URL 仅接受 http/https 协议，非法值视为未配置", () => {
+  it("SEARXNG_BASE_URL 仅接受无凭证、无 query/hash 的 http/https 协议，非法值视为未配置", () => {
     expect("searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "ftp://searx.local" })).toBe(false);
     expect("searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "javascript:alert(1)" })).toBe(false);
     expect("searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "not a url" })).toBe(false);
+    expect(
+      "searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "https://user:pass@searx.local" }),
+    ).toBe(false);
+    expect("searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "https://token@searx.local" })).toBe(
+      false,
+    );
+    expect(
+      "searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "https://searx.local?format=json" }),
+    ).toBe(false);
+    expect("searxngBaseUrl" in loadConfig({ SEARXNG_BASE_URL: "https://searx.local#frag" })).toBe(
+      false,
+    );
     expect(loadConfig({ SEARXNG_BASE_URL: "http://127.0.0.1:8080/" }).searxngBaseUrl).toBe(
       "http://127.0.0.1:8080",
     );
