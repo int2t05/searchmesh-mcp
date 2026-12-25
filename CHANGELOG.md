@@ -2,6 +2,21 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.2.0] - 2026-12-25
+
+### 新增
+
+- 在保持 3 个 MCP 工具面（`web_search`、`web_fetch`、`providers_status`）前提下，新增可选 `providers` 严格限定、强类型白名单命名空间 `provider_options` / `provider_extras`、`providers_status` `capabilities` 摘要与默认平衡档（[ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)）。
+- 仅传 `provider_options.<id>` 时按声明顺序隐式置顶并保留其余源 fallback，`mode: "free"` 成本护栏始终优先拦截 `pay_per_use`；LRU 缓存键纳入 `providers`、隐式声明顺序与归一化后的 `provider_options`。
+- 主力渠道适配器做厚：Search（`exa`、`tavily`、`deepseek`）与 Fetch（`firecrawl`、`jina`）；`deepseek` Fetch 经核对官方接口仅支持 `{ url }` 返回 `{ title, content }`，保持极简无虚构扩展。
+- 同步更新 `docs/architecture.md`、`README.md`、`GLOSSARY.md`（`Balanced Profile`、`Provider Extras`）与 `CODING_STANDARDS.md`。
+
+### 修复
+
+- 统一 `provider_extras` 字符串先脱敏再截断（`redactAndTruncate`），默认单字符串上限 `4000` 字符、单 Provider UTF-8 JSON 上限 `16384` bytes，并按最终存活 `results` URL 同步过滤 `provider_extras.<id>.items`。
+- DeepSeek Search 返回空 `title` 时回退 `site_name`，避免有效命中在 `max_results: 1` 下被过滤为 `empty_results`。
+- 修复 PR 模板与 `AGENTS.md` 中的关联 Issue 写法，改为逐行纯文本 `Closes #<id>`。
+
 ## [0.1.1] - 2026-12-25
 
 ### 修复

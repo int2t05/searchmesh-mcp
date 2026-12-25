@@ -1,6 +1,7 @@
 ## 变更摘要
 
-- 关联 Issue / Spec：`Closes #`
+<!-- 每张关联 Issue 单独一行、纯文本书写，如 Closes #1（勿包反引号或顿号） -->
+Closes #
 
 ## 风险评估（Merge Danger）
 
