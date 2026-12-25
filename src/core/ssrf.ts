@@ -247,12 +247,7 @@ async function lookupWithSignal(
     return lookup(hostname);
   }
 
-  let lookupPromise: Promise<DnsLookupAddress[]>;
-  try {
-    lookupPromise = lookup(hostname);
-  } catch (err) {
-    return Promise.reject(err);
-  }
+  const lookupPromise = lookup(hostname);
   // 挂载空 rejection 处理器，避免 abort 先胜出后延迟 reject 触发 unhandledRejection。
   lookupPromise.catch(() => undefined);
 

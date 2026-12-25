@@ -27,6 +27,17 @@ function makeContext(
   };
 }
 
+function readJsonBody(init?: RequestInit): unknown {
+  if (typeof init?.body !== "string") {
+    throw new Error("Expected string JSON request body");
+  }
+  return JSON.parse(init.body) as unknown;
+}
+
+function readRequestUrl(input: RequestInfo | URL): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -104,40 +115,42 @@ describe("exa search provider", () => {
 
     const secret = "exa-secret-token";
     const longText = "a".repeat(500);
-    const fetchMock = vi.fn<FetchLike>(async () =>
-      jsonResponse({
-        results: [
-          {
-            title: "First",
-            url: "https://example.com/1",
-            highlights: ["hl one", "hl two"],
-            summary: "fallback summary",
-            score: 0.91,
-            publishedDate: "2026-12-20T00:00:00.000Z",
-          },
-          {
-            title: "Second",
-            url: "https://example.com/2",
-            highlights: ["   "],
-            summary: "from summary",
-          },
-          {
-            title: "Third",
-            url: "https://example.com/3",
-            text: longText,
-          },
-          {
-            title: "Invalid URL",
-            url: "javascript:alert(1)",
-            highlights: ["skip"],
-          },
-          {
-            title: "Fourth (truncated)",
-            url: "https://example.com/4",
-            summary: "should be dropped",
-          },
-        ],
-      }),
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "First",
+              url: "https://example.com/1",
+              highlights: ["hl one", "hl two"],
+              summary: "fallback summary",
+              score: 0.91,
+              publishedDate: "2026-12-20T00:00:00.000Z",
+            },
+            {
+              title: "Second",
+              url: "https://example.com/2",
+              highlights: ["   "],
+              summary: "from summary",
+            },
+            {
+              title: "Third",
+              url: "https://example.com/3",
+              text: longText,
+            },
+            {
+              title: "Invalid URL",
+              url: "javascript:alert(1)",
+              highlights: ["skip"],
+            },
+            {
+              title: "Fourth (truncated)",
+              url: "https://example.com/4",
+              summary: "should be dropped",
+            },
+          ],
+        }),
+      ),
     );
 
     const provider = createExaSearchProvider();
@@ -163,7 +176,7 @@ describe("exa search provider", () => {
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["Accept"]).toBe("application/json");
     expect(headers["User-Agent"]).toBe("searchmesh-mcp/0.1.0");
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(readJsonBody(init)).toEqual({
       query: "mcp search",
       numResults: 3,
       contents: { highlights: { maxCharacters: 400 } },
@@ -196,23 +209,23 @@ describe("exa search provider", () => {
   });
 
   it("钳制 numResults 在 1..20 且忽略非法 freshness", async () => {
-    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({ results: [] }));
+    const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ results: [] })));
     const provider = createExaSearchProvider();
     await provider.search(
       { query: "clamp", maxResults: 99, freshness: "decade" },
       makeContext(fetchMock, { EXA_API_KEY: "k" }),
     );
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.numResults).toBe(20);
-    expect(body.startPublishedDate).toBeUndefined();
+    const body = readJsonBody(fetchMock.mock.calls[0]?.[1]) as Record<string, unknown>;
+    expect(body["numResults"]).toBe(20);
+    expect(body["startPublishedDate"]).toBeUndefined();
   });
 
   it("处理 429/500 脱敏错误、非法 JSON 与缺失 results", async () => {
     const secret = "exa-ultra-secret";
     const provider = createExaSearchProvider();
 
-    const rateLimitedFetch: FetchLike = async () =>
-      new Response(`limit hit for ${secret}`, { status: 429 });
+    const rateLimitedFetch: FetchLike = () =>
+      Promise.resolve(new Response(`limit hit for ${secret}`, { status: 429 }));
     try {
       await provider.search({ query: "q", maxResults: 5 }, makeContext(rateLimitedFetch, { EXA_API_KEY: secret }));
       expect.unreachable("should throw");
@@ -223,18 +236,18 @@ describe("exa search provider", () => {
       expect((err as ProviderError).message).toContain("[REDACTED]");
     }
 
-    const serverErrFetch: FetchLike = async () =>
-      new Response(`server boom ${secret}`, { status: 500 });
+    const serverErrFetch: FetchLike = () =>
+      Promise.resolve(new Response(`server boom ${secret}`, { status: 500 }));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(serverErrFetch, { EXA_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 500 });
 
-    const invalidJsonFetch: FetchLike = async () => new Response("{broken");
+    const invalidJsonFetch: FetchLike = () => Promise.resolve(new Response("{broken"));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(invalidJsonFetch, { EXA_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
-    const badSchemaFetch: FetchLike = async () => jsonResponse({ items: [] });
+    const badSchemaFetch: FetchLike = () => Promise.resolve(jsonResponse({ items: [] }));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(badSchemaFetch, { EXA_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "invalid_response" });
@@ -244,28 +257,30 @@ describe("exa search provider", () => {
 describe("tavily search provider", () => {
   it("发送 Bearer 鉴权与 snake_case 参数并解析响应", async () => {
     const secret = "tvly-secret-123";
-    const fetchMock = vi.fn<FetchLike>(async () =>
-      jsonResponse({
-        results: [
-          {
-            url: "https://docs.example.com/a",
-            title: "Doc A",
-            content: "Tavily content",
-            score: 0.88,
-            published_date: "2026-11-01",
-          },
-          {
-            url: "ftp://invalid.example.com/b",
-            title: "Bad Scheme",
-            content: "ignored",
-          },
-          {
-            url: "https://docs.example.com/c",
-            title: "Doc C",
-            content: "cut off",
-          },
-        ],
-      }),
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              url: "https://docs.example.com/a",
+              title: "Doc A",
+              content: "Tavily content",
+              score: 0.88,
+              published_date: "2026-11-01",
+            },
+            {
+              url: "ftp://invalid.example.com/b",
+              title: "Bad Scheme",
+              content: "ignored",
+            },
+            {
+              url: "https://docs.example.com/c",
+              title: "Doc C",
+              content: "cut off",
+            },
+          ],
+        }),
+      ),
     );
 
     const provider = createTavilySearchProvider();
@@ -286,7 +301,7 @@ describe("tavily search provider", () => {
     expect(init?.method).toBe("POST");
     expect(init?.signal).toBe(ctx.signal);
     expect((init?.headers as Record<string, string>)["Authorization"]).toBe(`Bearer ${secret}`);
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(readJsonBody(init)).toEqual({
       query: "typescript mcp",
       max_results: 1,
       include_domains: ["docs.example.com"],
@@ -309,8 +324,8 @@ describe("tavily search provider", () => {
     const secret = "tvly-secret-xyz";
     const provider = createTavilySearchProvider();
 
-    const rateLimitedFetch: FetchLike = async () =>
-      new Response(`Bearer ${secret} rate limited`, { status: 429 });
+    const rateLimitedFetch: FetchLike = () =>
+      Promise.resolve(new Response(`Bearer ${secret} rate limited`, { status: 429 }));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(rateLimitedFetch, { TAVILY_API_KEY: secret })),
     ).rejects.toSatisfy((err: unknown) => {
@@ -321,12 +336,12 @@ describe("tavily search provider", () => {
       );
     });
 
-    const serverErrFetch: FetchLike = async () => new Response("oops", { status: 500 });
+    const serverErrFetch: FetchLike = () => Promise.resolve(new Response("oops", { status: 500 }));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(serverErrFetch, { TAVILY_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 500 });
 
-    const invalidJsonFetch: FetchLike = async () => new Response("not-json");
+    const invalidJsonFetch: FetchLike = () => Promise.resolve(new Response("not-json"));
     await expect(
       provider.search({ query: "q", maxResults: 5 }, makeContext(invalidJsonFetch, { TAVILY_API_KEY: secret })),
     ).rejects.toMatchObject({ reason: "invalid_response" });
@@ -336,31 +351,33 @@ describe("tavily search provider", () => {
 describe("brave search provider", () => {
   it("映射 freshness 参数、鉴权头并解析 web.results", async () => {
     const secret = "brave-key-123";
-    const fetchMock = vi.fn<FetchLike>(async () =>
-      jsonResponse({
-        web: {
-          results: [
-            {
-              title: "Brave 1",
-              url: "https://example.org/1",
-              description: "First description",
-              page_age: "2026-12-01T10:00:00",
-              age: "3 weeks ago",
-            },
-            {
-              title: "Brave 2",
-              url: "https://example.org/2",
-              description: "Second description",
-              age: "2 days ago",
-            },
-            {
-              title: "Brave 3",
-              url: "https://example.org/3",
-              description: "Truncated",
-            },
-          ],
-        },
-      }),
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          web: {
+            results: [
+              {
+                title: "Brave 1",
+                url: "https://example.org/1",
+                description: "First description",
+                page_age: "2026-12-01T10:00:00",
+                age: "3 weeks ago",
+              },
+              {
+                title: "Brave 2",
+                url: "https://example.org/2",
+                description: "Second description",
+                age: "2 days ago",
+              },
+              {
+                title: "Brave 3",
+                url: "https://example.org/3",
+                description: "Truncated",
+              },
+            ],
+          },
+        }),
+      ),
     );
 
     const provider = createBraveSearchProvider();
@@ -371,7 +388,7 @@ describe("brave search provider", () => {
     );
 
     const [rawUrl, init] = fetchMock.mock.calls[0]!;
-    const parsedUrl = new URL(String(rawUrl));
+    const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe(
       "https://api.search.brave.com/res/v1/web/search",
     );
@@ -405,27 +422,29 @@ describe("brave search provider", () => {
     expect(
       await provider.search(
         { query: "none", maxResults: 5 },
-        makeContext(async () => jsonResponse({}), { BRAVE_API_KEY: secret }),
+        makeContext(() => Promise.resolve(jsonResponse({})), { BRAVE_API_KEY: secret }),
       ),
     ).toEqual([]);
     expect(
       await provider.search(
         { query: "none", maxResults: 5 },
-        makeContext(async () => jsonResponse({ web: {} }), { BRAVE_API_KEY: secret }),
+        makeContext(() => Promise.resolve(jsonResponse({ web: {} })), { BRAVE_API_KEY: secret }),
       ),
     ).toEqual([]);
 
     await expect(
       provider.search(
         { query: "bad", maxResults: 5 },
-        makeContext(async () => jsonResponse({ web: "invalid" }), { BRAVE_API_KEY: secret }),
+        makeContext(() => Promise.resolve(jsonResponse({ web: "invalid" })), {
+          BRAVE_API_KEY: secret,
+        }),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
     await expect(
       provider.search(
         { query: "bad", maxResults: 5 },
-        makeContext(async () => new Response(`fail ${secret}`, { status: 429 }), {
+        makeContext(() => Promise.resolve(new Response(`fail ${secret}`, { status: 429 })), {
           BRAVE_API_KEY: secret,
         }),
       ),
@@ -439,7 +458,7 @@ describe("brave search provider", () => {
     await expect(
       provider.search(
         { query: "bad", maxResults: 5 },
-        makeContext(async () => new Response("boom", { status: 500 }), {
+        makeContext(() => Promise.resolve(new Response("boom", { status: 500 })), {
           BRAVE_API_KEY: secret,
         }),
       ),
@@ -448,7 +467,7 @@ describe("brave search provider", () => {
     await expect(
       provider.search(
         { query: "bad", maxResults: 5 },
-        makeContext(async () => new Response("{"), { BRAVE_API_KEY: secret }),
+        makeContext(() => Promise.resolve(new Response("{")), { BRAVE_API_KEY: secret }),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
   });
@@ -458,33 +477,35 @@ describe("deepseek search provider", () => {
   it("发送 count 钳制请求并按 snippet -> summary -> content 优先级解析与截断", async () => {
     const secret = "ds-secret-key";
     const longContent = "x".repeat(600);
-    const fetchMock = vi.fn<FetchLike>(async () =>
-      jsonResponse({
-        type: "text",
-        results: [
-          {
-            title: "DS 1",
-            site_name: "Example",
-            authority: 0.9,
-            rerank_score: 0.95,
-            date: "2026-12-22",
-            url: "https://ds.example.com/1",
-            snippet: "direct snippet",
-            summary: "summary ignored",
-          },
-          {
-            title: "DS 2",
-            url: "https://ds.example.com/2",
-            summary: "from summary",
-            content: "content ignored",
-          },
-          {
-            title: "DS 3",
-            url: "https://ds.example.com/3",
-            content: longContent,
-          },
-        ],
-      }),
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          type: "text",
+          results: [
+            {
+              title: "DS 1",
+              site_name: "Example",
+              authority: 0.9,
+              rerank_score: 0.95,
+              date: "2026-12-22",
+              url: "https://ds.example.com/1",
+              snippet: "direct snippet",
+              summary: "summary ignored",
+            },
+            {
+              title: "DS 2",
+              url: "https://ds.example.com/2",
+              summary: "from summary",
+              content: "content ignored",
+            },
+            {
+              title: "DS 3",
+              url: "https://ds.example.com/3",
+              content: longContent,
+            },
+          ],
+        }),
+      ),
     );
 
     const provider = createDeepseekSearchProvider();
@@ -496,7 +517,7 @@ describe("deepseek search provider", () => {
     expect(init?.method).toBe("POST");
     expect(init?.signal).toBe(ctx.signal);
     expect((init?.headers as Record<string, string>)["Authorization"]).toBe(`Bearer ${secret}`);
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(readJsonBody(init)).toEqual({
       query: "deepseek search",
       count: 50,
     });
@@ -529,7 +550,7 @@ describe("deepseek search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response(`denied ${secret}`, { status: 429 }), {
+        makeContext(() => Promise.resolve(new Response(`denied ${secret}`, { status: 429 })), {
           DEEPSEEK_API_KEY: secret,
         }),
       ),
@@ -543,7 +564,7 @@ describe("deepseek search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("error", { status: 500 }), {
+        makeContext(() => Promise.resolve(new Response("error", { status: 500 })), {
           DEEPSEEK_API_KEY: secret,
         }),
       ),
@@ -552,7 +573,7 @@ describe("deepseek search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("bad"), { DEEPSEEK_API_KEY: secret }),
+        makeContext(() => Promise.resolve(new Response("bad")), { DEEPSEEK_API_KEY: secret }),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
   });
@@ -560,33 +581,35 @@ describe("deepseek search provider", () => {
 
 describe("searxng search provider", () => {
   it("拼接 baseUrl 与 time_range 并按 maxResults 截断", async () => {
-    const fetchMock = vi.fn<FetchLike>(async () =>
-      jsonResponse({
-        results: [
-          {
-            title: "SearX 1",
-            url: "https://searx.example.org/1",
-            content: "first hit",
-            score: 1.5,
-            publishedDate: "2026-12-10",
-          },
-          {
-            title: "Invalid",
-            url: "mailto:test@example.org",
-            content: "skip me",
-          },
-          {
-            title: "SearX 2",
-            url: "https://searx.example.org/2",
-            content: "second hit",
-          },
-          {
-            title: "SearX 3",
-            url: "https://searx.example.org/3",
-            content: "dropped",
-          },
-        ],
-      }),
+    const fetchMock = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          results: [
+            {
+              title: "SearX 1",
+              url: "https://searx.example.org/1",
+              content: "first hit",
+              score: 1.5,
+              publishedDate: "2026-12-10",
+            },
+            {
+              title: "Invalid",
+              url: "mailto:test@example.org",
+              content: "skip me",
+            },
+            {
+              title: "SearX 2",
+              url: "https://searx.example.org/2",
+              content: "second hit",
+            },
+            {
+              title: "SearX 3",
+              url: "https://searx.example.org/3",
+              content: "dropped",
+            },
+          ],
+        }),
+      ),
     );
 
     const provider = createSearxngSearchProvider();
@@ -597,7 +620,7 @@ describe("searxng search provider", () => {
     );
 
     const [rawUrl, init] = fetchMock.mock.calls[0]!;
-    const parsedUrl = new URL(String(rawUrl));
+    const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe("https://search.local/search");
     expect(parsedUrl.searchParams.get("q")).toBe("self hosted");
     expect(parsedUrl.searchParams.get("format")).toBe("json");
@@ -628,7 +651,7 @@ describe("searxng search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("rate secret-leak-check", { status: 429 }), env),
+        makeContext(() => Promise.resolve(new Response("rate secret-leak-check", { status: 429 })), env),
       ),
     ).rejects.toSatisfy(
       (err: unknown) =>
@@ -640,21 +663,21 @@ describe("searxng search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("down", { status: 500 }), env),
+        makeContext(() => Promise.resolve(new Response("down", { status: 500 })), env),
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 500 });
 
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("not-json"), env),
+        makeContext(() => Promise.resolve(new Response("not-json")), env),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => jsonResponse({ results: "nope" }), env),
+        makeContext(() => Promise.resolve(jsonResponse({ results: "nope" })), env),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
   });
@@ -694,12 +717,12 @@ describe("duckduckgo search provider", () => {
       </body></html>
     `;
 
-    const fetchMock = vi.fn<FetchLike>(async () => htmlResponse(html));
+    const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(htmlResponse(html)));
     const ctx = makeContext(fetchMock);
     const items = await provider.search({ query: "node mcp", maxResults: 2 }, ctx);
 
     const [rawUrl, init] = fetchMock.mock.calls[0]!;
-    const parsedUrl = new URL(String(rawUrl));
+    const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe("https://html.duckduckgo.com/html/");
     expect(parsedUrl.searchParams.get("q")).toBe("node mcp");
     expect(init?.method).toBe("GET");
@@ -728,24 +751,26 @@ describe("duckduckgo search provider", () => {
     await expect(
       provider.search(
         { query: "bot check", maxResults: 5 },
-        makeContext(async () => htmlResponse("<html>challenge</html>", 202)),
+        makeContext(() => Promise.resolve(htmlResponse("<html>challenge</html>", 202))),
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 202 });
 
     await expect(
       provider.search(
         { query: "bot check", maxResults: 5 },
-        makeContext(async () =>
-          htmlResponse('<div class="anomaly-modal">Please solve captcha</div>', 200),
+        makeContext(() =>
+          Promise.resolve(htmlResponse('<div class="anomaly-modal">Please solve captcha</div>', 200)),
         ),
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 200 });
 
     const normalCaptchaTopic = await provider.search(
       { query: "what is captcha", maxResults: 5 },
-      makeContext(async () =>
-        htmlResponse(
-          '<div class="result"><a class="result__a" href="https://example.com/captcha">CAPTCHA guide</a><div class="result__snippet">About captcha</div></div>',
+      makeContext(() =>
+        Promise.resolve(
+          htmlResponse(
+            '<div class="result"><a class="result__a" href="https://example.com/captcha">CAPTCHA guide</a><div class="result__snippet">About captcha</div></div>',
+          ),
         ),
       ),
     );
@@ -759,7 +784,7 @@ describe("duckduckgo search provider", () => {
     await expect(
       provider.search(
         { query: "huge", maxResults: 5 },
-        makeContext(async () => htmlResponse(hugeHtml), {}, 2_000_000),
+        makeContext(() => Promise.resolve(htmlResponse(hugeHtml)), {}, 2_000_000),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
@@ -776,7 +801,7 @@ describe("duckduckgo search provider", () => {
       await expect(
         createMockedProvider().search(
           { query: "bad html", maxResults: 5 },
-          makeContext(async () => htmlResponse("<html>broken</html>")),
+          makeContext(() => Promise.resolve(htmlResponse("<html>broken</html>"))),
         ),
       ).rejects.toMatchObject({ reason: "invalid_response" });
     } finally {
@@ -792,7 +817,10 @@ describe("duckduckgo search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("too many ddg-redact-secret", { status: 429 }), env),
+        makeContext(
+          () => Promise.resolve(new Response("too many ddg-redact-secret", { status: 429 })),
+          env,
+        ),
       ),
     ).rejects.toSatisfy(
       (err: unknown) =>
@@ -804,14 +832,14 @@ describe("duckduckgo search provider", () => {
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => new Response("server error", { status: 500 }), env),
+        makeContext(() => Promise.resolve(new Response("server error", { status: 500 })), env),
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 500 });
 
     await expect(
       provider.search(
         { query: "q", maxResults: 5 },
-        makeContext(async () => htmlResponse("x".repeat(128)), env, 64),
+        makeContext(() => Promise.resolve(htmlResponse("x".repeat(128))), env, 64),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
   });

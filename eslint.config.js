@@ -6,9 +6,15 @@ export default tseslint.config(
     ignores: ["dist/**", "node_modules/**", "coverage/**"],
   },
   js.configs.recommended,
-  ...tseslint.configs.recommended,
   {
     files: ["src/**/*.ts", "tests/**/*.ts"],
+    extends: [...tseslint.configs.recommendedTypeChecked],
+    languageOptions: {
+      parserOptions: {
+        project: "./tsconfig.eslint.json",
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
     rules: {
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": [
@@ -19,6 +25,7 @@ export default tseslint.config(
   },
   {
     files: ["scripts/**/*.mjs"],
+    extends: [...tseslint.configs.recommended],
     languageOptions: {
       globals: {
         console: "readonly",

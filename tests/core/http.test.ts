@@ -97,7 +97,7 @@ describe("response limit readers", () => {
     const fakeResponse = {
       headers: new Headers(),
       body: null,
-      arrayBuffer: async () => new TextEncoder().encode("1234567").buffer,
+      arrayBuffer: () => Promise.resolve(new TextEncoder().encode("1234567").buffer),
     } as Response;
     await expect(readResponseBytesWithLimit(fakeResponse, 5)).rejects.toMatchObject({
       reason: "invalid_response",
@@ -124,11 +124,14 @@ describe("assertHttpOk", () => {
     const secret = "secret-api-key";
     await expect(
       assertHttpOk(new Response(`quota hit ${secret}`, { status: 429 }), "exa", [secret]),
-    ).rejects.toMatchObject({
-      reason: "rate_limited",
-      statusCode: 429,
-      message: expect.stringContaining("[REDACTED]"),
-    });
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ProviderError &&
+        err.reason === "rate_limited" &&
+        err.statusCode === 429 &&
+        err.message.includes("[REDACTED]") &&
+        !err.message.includes(secret),
+    );
 
     try {
       await assertHttpOk(new Response(`boom Bearer tok-123`, { status: 500 }), "brave", []);

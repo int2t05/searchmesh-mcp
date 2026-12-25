@@ -16,7 +16,7 @@ export class ProviderError extends Error {
   readonly reason: DegradationReason;
   declare readonly statusCode?: number;
 
-  constructor(reason: DegradationReason, message: string, statusCode?: number | undefined) {
+  constructor(reason: DegradationReason, message: string, statusCode?: number) {
     super(message);
     this.name = "ProviderError";
     this.reason = reason;

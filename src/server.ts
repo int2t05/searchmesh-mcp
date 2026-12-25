@@ -214,7 +214,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
         "List configured search and fetch providers with priority order, cost tier, availability, circuit state, and rate limit.",
       inputSchema: PROVIDERS_STATUS_INPUT_SCHEMA,
     },
-    async (args) => {
+    (args) => {
       try {
         const statuses = mesh.getProvidersStatus(args.kind);
         const payload = {

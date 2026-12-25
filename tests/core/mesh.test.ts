@@ -62,6 +62,10 @@ function makeFetchProvider(options: {
   };
 }
 
+function toError(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason?: unknown) => void;
@@ -79,35 +83,38 @@ describe("SearchMesh", () => {
       makeSearchProvider({
         id: "exa",
         configured: false,
-        handler: async () => [{ title: "never", url: "https://exa.test", snippet: "" }],
+        handler: () => Promise.resolve([{ title: "never", url: "https://exa.test", snippet: "" }]),
       }),
     );
     registry.registerSearch(
       makeSearchProvider({
         id: "tavily",
-        handler: async () => {
-          throw new ProviderError("http_error", "tavily failed with sk-super-secret-key", 500);
-        },
+        handler: () =>
+          Promise.reject(
+            new ProviderError("http_error", "tavily failed with sk-super-secret-key", 500),
+          ),
       }),
     );
     registry.registerSearch(
       makeSearchProvider({
         id: "deepseek",
         costTier: "pay_per_use",
-        handler: async () => [
-          { title: "", url: "https://invalid.test", snippet: "missing title" },
-          { title: "Filtered Out", url: "https://blocked.example.com/post", snippet: "bad domain" },
-        ],
+        handler: () =>
+          Promise.resolve([
+            { title: "", url: "https://invalid.test", snippet: "missing title" },
+            { title: "Filtered Out", url: "https://blocked.example.com/post", snippet: "bad domain" },
+          ]),
       }),
     );
     registry.registerSearch(
       makeSearchProvider({
         id: "duckduckgo",
         costTier: "free_keyless",
-        handler: async () => [
-          { title: "Hit", url: "https://allowed.example.com/1", snippet: "ok" },
-          { title: "Hit 2", url: "https://allowed.example.com/2", snippet: "ok 2" },
-        ],
+        handler: () =>
+          Promise.resolve([
+            { title: "Hit", url: "https://allowed.example.com/1", snippet: "ok" },
+            { title: "Hit 2", url: "https://allowed.example.com/2", snippet: "ok 2" },
+          ]),
       }),
     );
 
@@ -145,10 +152,10 @@ describe("SearchMesh", () => {
     registry.registerSearch(
       makeSearchProvider({
         id: "exa",
-        handler: async (_input, ctx) =>
-          await new Promise<ProviderSearchItem[]>((_resolve, reject) => {
+        handler: (_input, ctx) =>
+          new Promise<ProviderSearchItem[]>((_resolve, reject) => {
             ctx.signal.addEventListener("abort", () => {
-              reject(ctx.signal.reason);
+              reject(toError(ctx.signal.reason));
             });
           }),
       }),
@@ -156,7 +163,8 @@ describe("SearchMesh", () => {
     registry.registerSearch(
       makeSearchProvider({
         id: "tavily",
-        handler: async () => [{ title: "Recovered", url: "https://example.com", snippet: "ok" }],
+        handler: () =>
+          Promise.resolve([{ title: "Recovered", url: "https://example.com", snippet: "ok" }]),
       }),
     );
 
@@ -172,9 +180,9 @@ describe("SearchMesh", () => {
   });
 
   it("free 模式跳过 pay_per_use Provider 并记录 skipped_paid", async () => {
-    const deepseekSearch = vi.fn(async () => [
-      { title: "Paid", url: "https://paid.test", snippet: "" },
-    ]);
+    const deepseekSearch = vi.fn(() =>
+      Promise.resolve([{ title: "Paid", url: "https://paid.test", snippet: "" }]),
+    );
     const registry = new ProviderRegistry();
     registry.registerSearch(
       makeSearchProvider({
@@ -187,7 +195,8 @@ describe("SearchMesh", () => {
       makeSearchProvider({
         id: "duckduckgo",
         costTier: "free_keyless",
-        handler: async () => [{ title: "Free", url: "https://free.test", snippet: "free hit" }],
+        handler: () =>
+          Promise.resolve([{ title: "Free", url: "https://free.test", snippet: "free hit" }]),
       }),
     );
 
@@ -212,22 +221,25 @@ describe("SearchMesh", () => {
       makeSearchProvider({
         id: "exa",
         qps: 1,
-        handler: async () => {
+        handler: () => {
           exaCalls += 1;
           if (exaBehavior === "fail") {
-            throw new ProviderError("http_error", "boom", 502);
+            return Promise.reject(new ProviderError("http_error", "boom", 502));
           }
           if (exaBehavior === "empty") {
-            return [];
+            return Promise.resolve([]);
           }
-          return [{ title: "Exa Back", url: "https://exa.test", snippet: "recovered" }];
+          return Promise.resolve([
+            { title: "Exa Back", url: "https://exa.test", snippet: "recovered" },
+          ]);
         },
       }),
     );
     registry.registerSearch(
       makeSearchProvider({
         id: "tavily",
-        handler: async () => [{ title: "Backup", url: "https://tavily.test", snippet: "backup" }],
+        handler: () =>
+          Promise.resolve([{ title: "Backup", url: "https://tavily.test", snippet: "backup" }]),
       }),
     );
 
@@ -263,19 +275,20 @@ describe("SearchMesh", () => {
       makeSearchProvider({
         id: "exa",
         qps: 1,
-        handler: async () => {
+        handler: () => {
           probeCalls += 1;
           if (probeShouldFail) {
-            throw new ProviderError("http_error", "fail", 500);
+            return Promise.reject(new ProviderError("http_error", "fail", 500));
           }
-          return [];
+          return Promise.resolve([]);
         },
       }),
     );
     limiterRegistry.registerSearch(
       makeSearchProvider({
         id: "tavily",
-        handler: async () => [{ title: "Fallback", url: "https://t.test", snippet: "ok" }],
+        handler: () =>
+          Promise.resolve([{ title: "Fallback", url: "https://t.test", snippet: "ok" }]),
       }),
     );
     let clock = 0;
@@ -334,12 +347,14 @@ describe("SearchMesh", () => {
     registry.registerSearch(
       makeSearchProvider({
         id: "exa",
-        handler: async () => {
+        handler: () => {
           calls += 1;
           if (shouldFail) {
-            throw new ProviderError("network_error", "temporary");
+            return Promise.reject(new ProviderError("network_error", "temporary"));
           }
-          return [{ title: "Cached", url: "https://a.com/doc", snippet: "original" }];
+          return Promise.resolve([
+            { title: "Cached", url: "https://a.com/doc", snippet: "original" },
+          ]);
         },
       }),
     );
@@ -468,18 +483,22 @@ describe("SearchMesh", () => {
   });
 
   it("fetch 入口拦截 blocked_url 不调用 Provider 且不命中缓存，Provider 抛 blocked_url 立即中止回退", async () => {
-    const firecrawl = vi.fn(async () => ({
-      url: "https://example.com/page",
-      finalUrl: "https://example.com/page",
-      title: "Title",
-      content: "0123456789",
-    }));
-    const jina = vi.fn(async () => ({
-      url: "https://example.com/page",
-      finalUrl: "https://example.com/page",
-      title: "Should Not Run",
-      content: "bypass",
-    }));
+    const firecrawl = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com/page",
+        finalUrl: "https://example.com/page",
+        title: "Title",
+        content: "0123456789",
+      }),
+    );
+    const jina = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com/page",
+        finalUrl: "https://example.com/page",
+        title: "Should Not Run",
+        content: "bypass",
+      }),
+    );
 
     const registry = new ProviderRegistry();
     registry.registerFetch(makeFetchProvider({ id: "firecrawl", handler: firecrawl }));
@@ -489,10 +508,13 @@ describe("SearchMesh", () => {
     const mesh = new SearchMesh({
       config: createConfig({ fetchOrder: ["firecrawl", "jina"] }),
       registry,
-      validateFetchUrl: async () => {
+      validateFetchUrl: () => {
         if (blockEntry) {
-          throw new ProviderError("blocked_url", "private IP blocked with sk-super-secret-key");
+          return Promise.reject(
+            new ProviderError("blocked_url", "private IP blocked with sk-super-secret-key"),
+          );
         }
+        return Promise.resolve();
       },
     });
 
@@ -566,7 +588,12 @@ describe("SearchMesh", () => {
   it("fetch 遇到空正文时记 empty_results 并继续回退，getProvidersStatus 返回各自 priority", async () => {
     const registry = new ProviderRegistry();
     registry.registerSearch(
-      makeSearchProvider({ id: "tavily", costTier: "free_key", qps: 5, handler: async () => [] }),
+      makeSearchProvider({
+        id: "tavily",
+        costTier: "free_key",
+        qps: 5,
+        handler: () => Promise.resolve([]),
+      }),
     );
     registry.registerSearch(
       makeSearchProvider({
@@ -574,30 +601,32 @@ describe("SearchMesh", () => {
         costTier: "free_key",
         qps: 10,
         configured: false,
-        handler: async () => [],
+        handler: () => Promise.resolve([]),
       }),
     );
     registry.registerFetch(
       makeFetchProvider({
         id: "firecrawl",
-        handler: async () => ({
-          url: "https://example.com",
-          finalUrl: "https://example.com",
-          title: "Empty",
-          content: "   ",
-        }),
+        handler: () =>
+          Promise.resolve({
+            url: "https://example.com",
+            finalUrl: "https://example.com",
+            title: "Empty",
+            content: "   ",
+          }),
       }),
     );
     registry.registerFetch(
       makeFetchProvider({
         id: "readability",
         costTier: "free_keyless",
-        handler: async () => ({
-          url: "https://example.com",
-          finalUrl: "https://example.com/final",
-          title: "Full",
-          content: "hello world",
-        }),
+        handler: () =>
+          Promise.resolve({
+            url: "https://example.com",
+            finalUrl: "https://example.com/final",
+            title: "Full",
+            content: "hello world",
+          }),
       }),
     );
 
@@ -670,18 +699,18 @@ describe("SearchMesh", () => {
     registry.registerSearch(
       makeSearchProvider({
         id: "p1",
-        handler: async () => {
+        handler: () => {
           calls += 1;
-          throw new ProviderError("http_error", "fail 1", 500);
+          return Promise.reject(new ProviderError("http_error", "fail 1", 500));
         },
       }),
     );
     registry.registerSearch(
       makeSearchProvider({
         id: "p2",
-        handler: async () => {
+        handler: () => {
           calls += 1;
-          return [];
+          return Promise.resolve([]);
         },
       }),
     );
@@ -700,32 +729,34 @@ describe("SearchMesh", () => {
   });
 
   it("parentSignal 已取消或中途取消时中止回退/融合/抓取且不污染熔断器", async () => {
-    const firstSearch = vi.fn(async (_input: ProviderSearchInput, ctx: ProviderContext) => {
-      return await new Promise<ProviderSearchItem[]>((_resolve, reject) => {
+    const firstSearch = vi.fn((_input: ProviderSearchInput, ctx: ProviderContext) => {
+      return new Promise<ProviderSearchItem[]>((_resolve, reject) => {
         ctx.signal.addEventListener("abort", () => {
-          reject(ctx.signal.reason);
+          reject(toError(ctx.signal.reason));
         });
       });
     });
-    const secondSearch = vi.fn(async () => [
-      { title: "Should Not Run", url: "https://second.test", snippet: "" },
-    ]);
-    const thirdSearch = vi.fn(async () => [
-      { title: "Should Not Run 3", url: "https://third.test", snippet: "" },
-    ]);
-    const firstFetch = vi.fn(async (_input: ProviderFetchInput, ctx: ProviderContext) => {
-      return await new Promise<ProviderFetchResult>((_resolve, reject) => {
+    const secondSearch = vi.fn(() =>
+      Promise.resolve([{ title: "Should Not Run", url: "https://second.test", snippet: "" }]),
+    );
+    const thirdSearch = vi.fn(() =>
+      Promise.resolve([{ title: "Should Not Run 3", url: "https://third.test", snippet: "" }]),
+    );
+    const firstFetch = vi.fn((_input: ProviderFetchInput, ctx: ProviderContext) => {
+      return new Promise<ProviderFetchResult>((_resolve, reject) => {
         ctx.signal.addEventListener("abort", () => {
-          reject(ctx.signal.reason);
+          reject(toError(ctx.signal.reason));
         });
       });
     });
-    const secondFetch = vi.fn(async () => ({
-      url: "https://example.com",
-      finalUrl: "https://example.com",
-      title: "No",
-      content: "should not run",
-    }));
+    const secondFetch = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com",
+        finalUrl: "https://example.com",
+        title: "No",
+        content: "should not run",
+      }),
+    );
 
     const registry = new ProviderRegistry();
     registry.registerSearch(makeSearchProvider({ id: "s1", handler: firstSearch }));

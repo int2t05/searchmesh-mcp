@@ -243,25 +243,26 @@ describe("assertSafePublicUrl", () => {
 });
 
 describe("ssrfSafeFetch", () => {
-  const publicLookup: DnsLookupFn = async (hostname) => {
+  const publicLookup: DnsLookupFn = (hostname) => {
     if (hostname === "internal.example") {
-      return [{ address: "169.254.169.254", family: 4 }];
+      return Promise.resolve([{ address: "169.254.169.254", family: 4 }]);
     }
-    return [{ address: "93.184.216.34", family: 4 }];
+    return Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
   };
 
   it("强制 redirect: manual 并逐跳解析相对重定向", async () => {
     const seen: Array<{ url: string; redirect?: RequestRedirect }> = [];
-    const fetchStub: FetchLike = async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
+    const fetchStub: FetchLike = (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       seen.push({
         url,
         ...(init?.redirect !== undefined ? { redirect: init.redirect } : {}),
       });
       if (url === "https://example.com/start") {
-        return new Response(null, { status: 302, headers: { location: "/step/two" } });
+        return Promise.resolve(new Response(null, { status: 302, headers: { location: "/step/two" } }));
       }
-      return new Response("done", { status: 200 });
+      return Promise.resolve(new Response("done", { status: 200 }));
     };
 
     const result = await ssrfSafeFetch(
@@ -280,16 +281,18 @@ describe("ssrfSafeFetch", () => {
 
   it("重定向跳转到私网或元数据地址时立即拦截并取消响应体", async () => {
     let cancelled = false;
-    const fetchStub = vi.fn<FetchLike>(async () => {
+    const fetchStub = vi.fn<FetchLike>(() => {
       const stream = new ReadableStream<Uint8Array>({
         cancel() {
           cancelled = true;
         },
       });
-      return new Response(stream, {
-        status: 307,
-        headers: { location: "http://internal.example/latest/meta-data/" },
-      });
+      return Promise.resolve(
+        new Response(stream, {
+          status: 307,
+          headers: { location: "http://internal.example/latest/meta-data/" },
+        }),
+      );
     });
 
     await expect(
@@ -300,7 +303,8 @@ describe("ssrfSafeFetch", () => {
   });
 
   it("缺少 Location 或超出重定向上限时抛 http_error", async () => {
-    const missingLocationFetch: FetchLike = async () => new Response(null, { status: 302 });
+    const missingLocationFetch: FetchLike = () =>
+      Promise.resolve(new Response(null, { status: 302 }));
     await expect(
       ssrfSafeFetch(
         "https://example.com/missing",
@@ -310,9 +314,11 @@ describe("ssrfSafeFetch", () => {
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 302 });
 
     let hops = 0;
-    const loopFetch: FetchLike = async () => {
+    const loopFetch: FetchLike = () => {
       hops += 1;
-      return new Response(null, { status: 301, headers: { location: `/hop/${hops}` } });
+      return Promise.resolve(
+        new Response(null, { status: 301, headers: { location: `/hop/${hops}` } }),
+      );
     };
     await expect(
       ssrfSafeFetch(

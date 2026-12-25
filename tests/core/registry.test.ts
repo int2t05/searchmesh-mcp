@@ -9,7 +9,7 @@ function makeSearchProvider(id: string): SearchProvider {
     costTier: "free_key",
     defaultRateLimitQps: 5,
     isConfigured: () => true,
-    search: async () => [],
+    search: () => Promise.resolve([]),
   };
 }
 
@@ -20,12 +20,13 @@ function makeFetchProvider(id: string): FetchProvider {
     costTier: "free_keyless",
     defaultRateLimitQps: 2,
     isConfigured: () => true,
-    fetch: async (input) => ({
-      url: input.url,
-      finalUrl: input.url,
-      title: id,
-      content: "",
-    }),
+    fetch: (input) =>
+      Promise.resolve({
+        url: input.url,
+        finalUrl: input.url,
+        title: id,
+        content: "",
+      }),
   };
 }
 

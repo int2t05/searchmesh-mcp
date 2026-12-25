@@ -6,7 +6,8 @@ import type { DnsLookupFn } from "../src/core/ssrf.js";
 import type { FetchLike } from "../src/core/types.js";
 import { createMcpServer, createSearchMesh, type CreateSearchMeshOptions } from "../src/server.js";
 
-const PUBLIC_LOOKUP: DnsLookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
+const PUBLIC_LOOKUP: DnsLookupFn = () =>
+  Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
 
 interface ConnectedHarness {
   client: Client;
@@ -47,7 +48,7 @@ function readTextContent(result: unknown): string {
   ) {
     throw new Error("Expected CallToolResult with content array");
   }
-  const first = result.content[0];
+  const first: unknown = result.content[0];
   if (
     typeof first !== "object" ||
     first === null ||
@@ -169,23 +170,25 @@ describe("MCP Server", () => {
   });
 
   it("serves web_search results in snake_case with cache hits and degradation info", async () => {
-    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
-      return new Response(
-        JSON.stringify({
-          results: [
-            {
-              title: "SearchMesh Docs",
-              url: "https://example.com/docs",
-              highlights: ["Unified search and fetch."],
-              score: 0.91,
-              publishedDate: "2026-01-10T00:00:00Z",
-            },
-          ],
-        }),
-        {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        },
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(() => {
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            results: [
+              {
+                title: "SearchMesh Docs",
+                url: "https://example.com/docs",
+                highlights: ["Unified search and fetch."],
+                score: 0.91,
+                publishedDate: "2026-01-10T00:00:00Z",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
       );
     });
 
@@ -237,8 +240,8 @@ describe("MCP Server", () => {
   });
 
   it("returns isError with degraded entries when all search providers fail", async () => {
-    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
-      return new Response("upstream failure", { status: 500 });
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(() => {
+      return Promise.resolve(new Response("upstream failure", { status: 500 }));
     });
 
     const client = await createTestClient({
@@ -277,11 +280,13 @@ describe("MCP Server", () => {
           </article>
         </body>
       </html>`;
-    const fetchStub = vi.fn<FetchLike>().mockImplementation(async () => {
-      return new Response(html, {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+    const fetchStub = vi.fn<FetchLike>().mockImplementation(() => {
+      return Promise.resolve(
+        new Response(html, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      );
     });
 
     const client = await createTestClient({
