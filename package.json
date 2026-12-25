@@ -1,6 +1,6 @@
 {
   "name": "searchmesh-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified multi-engine Search + Fetch aggregator MCP server with free/paid hybrid routing, fallback, and RRF fusion.",
   "type": "module",
   "main": "dist/index.js",

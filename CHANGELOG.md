@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 与 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.1.1] - 2026-12-25
+
+### 修复
+
+- 修复 `.github/workflows/release.yml` 的 tarball 路径前缀（`./release-assets/*.tgz`）与 OIDC Trusted Publishing 配置，并使 GitHub Release 资产上传幂等；同时让测试统一引用 `DEFAULT_USER_AGENT` 避免版本硬编码。
+
 ## [0.1.0] - 2026-12-25
 
 ### 新增

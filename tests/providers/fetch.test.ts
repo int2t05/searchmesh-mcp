@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
+import { DEFAULT_USER_AGENT } from "../../src/core/meta.js";
 import type { DnsLookupFn } from "../../src/core/ssrf.js";
 import {
   DEFAULT_CONFIG_VALUES,
@@ -240,7 +241,7 @@ describe("JinaFetchProvider", () => {
       expect(init?.method).toBe("GET");
       const headers = new Headers(init?.headers);
       expect(headers.get("accept")).toBe("application/json");
-      expect(headers.get("user-agent")).toBe("searchmesh-mcp/0.1.0");
+      expect(headers.get("user-agent")).toBe(DEFAULT_USER_AGENT);
       seenAuth.push(headers.get("authorization"));
 
       return Promise.resolve(

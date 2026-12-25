@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
 import { ProviderError } from "../../src/core/errors.js";
+import { DEFAULT_USER_AGENT } from "../../src/core/meta.js";
 import type { FetchLike, Freshness, ProviderContext, SearchMeshConfig, SearchProvider } from "../../src/core/types.js";
 import { createBraveSearchProvider } from "../../src/providers/search/brave.js";
 import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
@@ -171,7 +172,7 @@ describe("exa search provider", () => {
     expect(headers["x-api-key"]).toBe(secret);
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["Accept"]).toBe("application/json");
-    expect(headers["User-Agent"]).toBe("searchmesh-mcp/0.1.0");
+    expect(headers["User-Agent"]).toBe(DEFAULT_USER_AGENT);
     expect(readJsonBody(init)).toEqual({
       query: "mcp search",
       numResults: 3,
