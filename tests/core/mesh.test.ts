@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { ProviderError } from "../../src/core/errors.js";
 import { SearchMesh } from "../../src/core/mesh.js";
 import { ProviderRegistry } from "../../src/core/registry.js";
@@ -1377,5 +1378,551 @@ describe("SearchMesh", () => {
     expect(output.degraded).toEqual([
       { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
     ]);
+  });
+
+  it("providers 严格限定候选集并做 trim/lowercase/去重，不回退到列表外源且校验非法输入", async () => {
+    const exa = vi.fn(() =>
+      Promise.reject(new ProviderError("http_error", "exa down", 500)),
+    );
+    const tavily = vi.fn(() =>
+      Promise.resolve([{ title: "Tavily", url: "https://tavily.test", snippet: "ok" }]),
+    );
+    const duckduckgo = vi.fn(() =>
+      Promise.resolve([{ title: "DDG", url: "https://ddg.test", snippet: "should not run" }]),
+    );
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(makeSearchProvider({ id: "exa", configured: false, handler: exa }));
+    registry.registerSearch(makeSearchProvider({ id: "tavily", handler: tavily }));
+    registry.registerSearch(
+      makeSearchProvider({ id: "duckduckgo", costTier: "free_keyless", handler: duckduckgo }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["duckduckgo", "tavily", "exa"] }),
+      registry,
+    });
+
+    const restricted = await mesh.search({
+      query: "scoped",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["  EXA ", "tavily", "exa"],
+    });
+    expect(exa).not.toHaveBeenCalled();
+    expect(duckduckgo).not.toHaveBeenCalled();
+    expect(restricted.usedProviders).toEqual(["tavily"]);
+    expect(restricted.degraded).toEqual([{ provider: "exa", reason: "missing_key" }]);
+
+    // 列表内仅有一个会失败的源时，绝不回退到未列出的 duckduckgo
+    const onlyMissing = await mesh.search({
+      query: "scoped-miss",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["exa"],
+    });
+    expect(duckduckgo).not.toHaveBeenCalled();
+    expect(onlyMissing.usedProviders).toEqual([]);
+    expect(onlyMissing.degraded).toEqual([{ provider: "exa", reason: "missing_key" }]);
+
+    await expect(
+      mesh.search({ query: "empty", maxResults: 5, mode: "fallback", providers: ["   "] }),
+    ).rejects.toThrow(/at least one provider/i);
+    await expect(
+      mesh.search({ query: "bad", maxResults: 5, mode: "fallback", providers: ["nope"] }),
+    ).rejects.toThrow(/Unknown search provider.*nope/);
+
+    const validateFetchUrl = vi.fn(() => Promise.resolve());
+    const fetchMesh = new SearchMesh({
+      config: createConfig({ fetchOrder: ["readability"] }),
+      registry: new ProviderRegistry(),
+      validateFetchUrl,
+    });
+    await expect(
+      fetchMesh.fetch({
+        url: "https://example.com",
+        format: "markdown",
+        maxChars: 100,
+        mode: "fallback",
+        providers: ["unknown_fetch"],
+      }),
+    ).rejects.toThrow(/Unknown fetch provider.*unknown_fetch/);
+    expect(validateFetchUrl).not.toHaveBeenCalled();
+  });
+
+  it("providerOptions 校验强类型 schema、拒绝未知源/未知键/原型污染键，并在未传 providers 时隐式置顶且保留回退", async () => {
+    const tavilySchema = z
+      .object({
+        search_depth: z.enum(["basic", "advanced"]).optional(),
+        include_answer: z.boolean().optional(),
+      })
+      .strict();
+    const exaSchema = z
+      .object({
+        summary: z.boolean().optional(),
+      })
+      .strict();
+
+    const receivedTavilyOptions: Array<Record<string, unknown> | undefined> = [];
+    const callOrder: string[] = [];
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "exa",
+        handler: () => {
+          callOrder.push("exa");
+          return Promise.resolve([{ title: "Exa", url: "https://exa.test", snippet: "ok" }]);
+        },
+      }),
+      optionsSchema: exaSchema,
+    });
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "tavily",
+        handler: (input) => {
+          callOrder.push("tavily");
+          receivedTavilyOptions.push(input.options);
+          return Promise.reject(new ProviderError("http_error", "tavily failed", 502));
+        },
+      }),
+      optionsSchema: tavilySchema,
+    });
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "duckduckgo",
+        costTier: "free_keyless",
+        handler: () => {
+          callOrder.push("duckduckgo");
+          return Promise.resolve([{ title: "DDG", url: "https://ddg.test", snippet: "ok" }]);
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["exa", "tavily", "duckduckgo"], cacheTtlMs: 0 }),
+      registry,
+    });
+
+    // 隐式置顶：tavily 被提到队首并收到自身选项切片，失败后仍按默认顺序回退到 exa
+    const prioritized = await mesh.search({
+      query: "prioritize",
+      maxResults: 5,
+      mode: "fallback",
+      providerOptions: { tavily: { search_depth: "basic", include_answer: true } },
+    });
+    expect(callOrder).toEqual(["tavily", "exa"]);
+    expect(receivedTavilyOptions).toEqual([{ search_depth: "basic", include_answer: true }]);
+    expect(prioritized.usedProviders).toEqual(["exa"]);
+
+    // 显式 providers 优先于隐式置顶：不包含 tavily 时绝不会因 providerOptions 把 tavily 拉回
+    callOrder.length = 0;
+    const explicitWins = await mesh.search({
+      query: "explicit-wins",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["duckduckgo"],
+      providerOptions: { tavily: { include_answer: true } },
+    });
+    expect(callOrder).toEqual(["duckduckgo"]);
+    expect(explicitWins.usedProviders).toEqual(["duckduckgo"]);
+
+    // 非法选项在 maxResults <= 0 时也必须快速失败
+    await expect(
+      mesh.search({
+        query: "zero-bad",
+        maxResults: 0,
+        mode: "fallback",
+        providerOptions: { ghost: { x: 1 } },
+      }),
+    ).rejects.toThrow(/provider_options.*ghost/);
+
+    // 未声明 optionsSchema 的已注册源也不允许传选项
+    await expect(
+      mesh.search({
+        query: "no-schema",
+        maxResults: 5,
+        mode: "fallback",
+        providerOptions: { duckduckgo: { x: 1 } },
+      }),
+    ).rejects.toThrow(/duckduckgo.*provider_options/);
+
+    // 未知键与原型污染键必须被拒绝
+    await expect(
+      mesh.search({
+        query: "unknown-key",
+        maxResults: 5,
+        mode: "fallback",
+        providerOptions: { tavily: { bogus_flag: true } },
+      }),
+    ).rejects.toThrow(/provider_options\.tavily/);
+
+    const protoOptions = JSON.parse('{"__proto__":{"polluted":true}}') as Record<
+      string,
+      Record<string, unknown>
+    >;
+    await expect(
+      mesh.search({
+        query: "proto-top",
+        maxResults: 5,
+        mode: "fallback",
+        providerOptions: protoOptions,
+      }),
+    ).rejects.toThrow(/__proto__/);
+
+    const nestedProto = JSON.parse('{"tavily":{"__proto__":{"polluted":true}}}') as Record<
+      string,
+      Record<string, unknown>
+    >;
+    await expect(
+      mesh.search({
+        query: "proto-nested",
+        maxResults: 5,
+        mode: "fallback",
+        providerOptions: nestedProto,
+      }),
+    ).rejects.toThrow(/__proto__/);
+
+    expect(mesh.getProviderOptionSchemas("search")).toEqual({
+      exa: exaSchema,
+      tavily: tavilySchema,
+    });
+    expect(mesh.getProviderOptionSchemas("fetch")).toEqual({});
+  });
+
+  it("mode=free 优先级高于 providers 与 providerOptions，pay_per_use 仍记 skipped_paid", async () => {
+    const deepseekSearch = vi.fn(() =>
+      Promise.resolve([{ title: "Paid", url: "https://paid.test", snippet: "nope" }]),
+    );
+    const deepseekFetch = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com",
+        finalUrl: "https://example.com",
+        title: "Paid Fetch",
+        content: "nope",
+      }),
+    );
+    const duckduckgo = vi.fn(() =>
+      Promise.resolve([{ title: "Free", url: "https://free.test", snippet: "ok" }]),
+    );
+    const readability = vi.fn(() =>
+      Promise.resolve({
+        url: "https://example.com",
+        finalUrl: "https://example.com",
+        title: "Free Fetch",
+        content: "free content",
+      }),
+    );
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "deepseek",
+        costTier: "pay_per_use",
+        handler: deepseekSearch,
+      }),
+      optionsSchema: z.object({ mode: z.string().optional() }).strict(),
+    });
+    registry.registerSearch(
+      makeSearchProvider({ id: "duckduckgo", costTier: "free_keyless", handler: duckduckgo }),
+    );
+    registry.registerFetch({
+      ...makeFetchProvider({
+        id: "deepseek",
+        costTier: "pay_per_use",
+        handler: deepseekFetch,
+      }),
+      optionsSchema: z.object({ flag: z.boolean().optional() }).strict(),
+    });
+    registry.registerFetch(
+      makeFetchProvider({ id: "readability", costTier: "free_keyless", handler: readability }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["duckduckgo", "deepseek"],
+        fetchOrder: ["readability", "deepseek"],
+      }),
+      registry,
+    });
+
+    // 显式 providers 把付费源放第一位仍须被 mode=free 拦截
+    const freeSearchByProviders = await mesh.search({
+      query: "cost-guard",
+      maxResults: 5,
+      mode: "free",
+      providers: ["deepseek", "duckduckgo"],
+      providerOptions: { deepseek: { mode: "fast" } },
+    });
+    expect(deepseekSearch).not.toHaveBeenCalled();
+    expect(freeSearchByProviders.usedProviders).toEqual(["duckduckgo"]);
+    expect(freeSearchByProviders.degraded).toEqual([
+      { provider: "deepseek", reason: "skipped_paid" },
+    ]);
+
+    // 即使默认顺序中 free 源在前，providerOptions 隐式置顶付费源也仍须被 mode=free 拦截
+    const freeFetchByOptions = await mesh.fetch({
+      url: "https://example.com",
+      format: "markdown",
+      maxChars: 100,
+      mode: "free",
+      providerOptions: { deepseek: { flag: true } },
+    });
+    expect(deepseekFetch).not.toHaveBeenCalled();
+    expect(freeFetchByOptions.usedProviders).toEqual(["readability"]);
+    expect(freeFetchByOptions.degraded).toEqual([
+      { provider: "deepseek", reason: "skipped_paid" },
+    ]);
+  });
+
+  it("providerExtras 在 fallback/fuse/fetch 中按渠道分键、脱敏截断、空值省略并隔离缓存", async () => {
+    let exaCalls = 0;
+    let fetchCalls = 0;
+    const exaSchema = z
+      .object({
+        summary: z.boolean().optional(),
+        highlights: z.object({ max_chars: z.number().int().optional(), tag: z.string().optional() }).strict().optional(),
+      })
+      .strict();
+    const firecrawlSchema = z
+      .object({
+        only_main_content: z.boolean().optional(),
+      })
+      .strict();
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "exa",
+        handler: () => Promise.resolve([]),
+      }),
+      optionsSchema: exaSchema,
+      maxExtrasBytes: 180,
+      searchWithExtras: (input) => {
+        exaCalls += 1;
+        if (input.query === "no-extras") {
+          return Promise.resolve({
+            items: [{ title: "Plain", url: "https://exa.test/plain", snippet: "ok" }],
+            extras: { unused: undefined },
+          });
+        }
+        return Promise.resolve({
+          items: [{ title: "Exa Hit", url: "https://exa.test/hit", snippet: "exa snippet" }],
+          extras: {
+            summary: `token=sk-super-secret-key ${"a".repeat(220)}`,
+            tags: ["alpha", "beta"],
+          },
+        });
+      },
+    });
+    registry.registerSearch({
+      ...makeSearchProvider({
+        id: "tavily",
+        handler: () => Promise.resolve([]),
+      }),
+      searchWithExtras: (input) => {
+        if (input.query === "empty-fail") {
+          return Promise.resolve({ items: [], extras: { answer: "must be dropped" } });
+        }
+        return Promise.resolve({
+          items: [{ title: "Tavily Hit", url: "https://tavily.test/hit", snippet: "tv snippet" }],
+          extras: { answer: "Direct answer with Bearer secret-xyz" },
+        });
+      },
+    });
+    registry.registerFetch({
+      ...makeFetchProvider({
+        id: "firecrawl",
+        handler: (input) => {
+          fetchCalls += 1;
+          return Promise.resolve({
+            url: input.url,
+            finalUrl: input.url,
+            title: "FC",
+            content: "body text",
+            ...(input.options?.["only_main_content"] === true
+              ? { extras: { metadata: { author: "Alice", token: "sk-super-secret-key" } } }
+              : { extras: {} }),
+          });
+        },
+      }),
+      optionsSchema: firecrawlSchema,
+    });
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["exa", "tavily"],
+        fetchOrder: ["firecrawl"],
+        fuseMaxProviders: 2,
+      }),
+      registry,
+    });
+
+    // 无 extras 或仅 undefined 时省略 providerExtras 字段
+    const noExtras = await mesh.search({
+      query: "no-extras",
+      maxResults: 5,
+      mode: "fallback",
+    });
+    expect("providerExtras" in noExtras).toBe(false);
+
+    // 过滤后为空结果的批次不得泄漏其 extras
+    const emptyWithExtras = await mesh.search({
+      query: "empty-fail",
+      maxResults: 5,
+      mode: "fallback",
+      providers: ["tavily"],
+    });
+    expect(emptyWithExtras.usedProviders).toEqual([]);
+    expect(emptyWithExtras.degraded).toEqual([{ provider: "tavily", reason: "empty_results" }]);
+    expect("providerExtras" in emptyWithExtras).toBe(false);
+
+    // fuse 模式多源并存，各自脱敏并受各自 maxExtrasBytes 上限约束
+    const fused = await mesh.search({
+      query: "fuse-extras",
+      maxResults: 5,
+      mode: "fuse",
+      providerOptions: {
+        exa: { highlights: { tag: "x", max_chars: 100 }, summary: true },
+      },
+    });
+    expect(fused.usedProviders).toEqual(["exa", "tavily"]);
+    expect(fused.providerExtras?.["tavily"]).toEqual({
+      answer: "Direct answer with Bearer [REDACTED]",
+    });
+    expect(fused.providerExtras?.["exa"]?.["extras_truncated"]).toBe(true);
+    expect(JSON.stringify(fused.providerExtras)).not.toContain("sk-super-secret-key");
+    expect(JSON.stringify(fused.providerExtras)).not.toContain("secret-xyz");
+    expect(
+      Buffer.byteLength(JSON.stringify(fused.providerExtras?.["exa"]), "utf8"),
+    ).toBeLessThanOrEqual(180);
+
+    // 篡改返回值不会污染内部缓存
+    if (fused.providerExtras?.["tavily"] !== undefined) {
+      fused.providerExtras["tavily"]["answer"] = "MUTATED";
+    }
+
+    // 仅键序不同 + 忽略 undefined 属性应命中同一缓存
+    const fusedHit = await mesh.search({
+      query: "fuse-extras",
+      maxResults: 5,
+      mode: "fuse",
+      providerOptions: {
+        exa: { summary: true, highlights: { max_chars: 100, tag: "x" } },
+      },
+    });
+    expect(fusedHit.cacheHit).toBe(true);
+    expect(exaCalls).toBe(2);
+    expect(fusedHit.providerExtras?.["tavily"]).toEqual({
+      answer: "Direct answer with Bearer [REDACTED]",
+    });
+
+    // 显式 providers 与省略 providers 不共享缓存，但归一化后相同 providers 共享缓存
+    const scopedFirst = await mesh.search({
+      query: "fuse-extras",
+      maxResults: 5,
+      mode: "fuse",
+      providers: [" EXA ", "exa"],
+      providerOptions: {
+        exa: { summary: true, highlights: { max_chars: 100, tag: "x" } },
+      },
+    });
+    expect(scopedFirst.cacheHit).toBe(false);
+    expect(scopedFirst.usedProviders).toEqual(["exa"]);
+
+    const scopedHit = await mesh.search({
+      query: "fuse-extras",
+      maxResults: 5,
+      mode: "fuse",
+      providers: ["exa"],
+      providerOptions: {
+        exa: { highlights: { tag: "x", max_chars: 100 }, summary: true },
+      },
+    });
+    expect(scopedHit.cacheHit).toBe(true);
+
+    // fetch extras：无内容省略，有内容脱敏且不同选项不串缓存
+    const fetchPlain = await mesh.fetch({
+      url: "https://example.com/doc",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+    });
+    expect("providerExtras" in fetchPlain).toBe(false);
+    expect(fetchCalls).toBe(1);
+
+    const fetchWithExtras = await mesh.fetch({
+      url: "https://example.com/doc",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: { firecrawl: { only_main_content: true } },
+    });
+    expect(fetchWithExtras.cacheHit).toBe(false);
+    expect(fetchCalls).toBe(2);
+    expect(fetchWithExtras.providerExtras).toEqual({
+      firecrawl: { metadata: { author: "Alice", token: "[REDACTED]" } },
+    });
+    const metadata = fetchWithExtras.providerExtras?.["firecrawl"]?.["metadata"] as Record<
+      string,
+      unknown
+    >;
+    metadata["author"] = "TAMPERED";
+
+    const fetchCached = await mesh.fetch({
+      url: "https://example.com/doc",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+      providerOptions: { firecrawl: { only_main_content: true } },
+    });
+    expect(fetchCached.cacheHit).toBe(true);
+    expect(fetchCalls).toBe(2);
+    expect(fetchCached.providerExtras).toEqual({
+      firecrawl: { metadata: { author: "Alice", token: "[REDACTED]" } },
+    });
+  });
+
+  it("getProvidersStatus 输出深拷贝后的 capabilities 并在未声明或全空时省略", () => {
+    const options = ["search_depth"];
+    const extras = ["answer"];
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      ...makeSearchProvider({ id: "tavily", handler: () => Promise.resolve([]) }),
+      capabilities: { options, extras, defaults: ["include_answer"] },
+    });
+    registry.registerSearch({
+      ...makeSearchProvider({ id: "duckduckgo", handler: () => Promise.resolve([]) }),
+      capabilities: { options: [], extras: [], defaults: [] },
+    });
+    registry.registerFetch(
+      makeFetchProvider({
+        id: "readability",
+        handler: (input) =>
+          Promise.resolve({ url: input.url, finalUrl: input.url, title: "", content: "" }),
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({ searchOrder: ["tavily", "duckduckgo"], fetchOrder: ["readability"] }),
+      registry,
+    });
+
+    const statuses = mesh.getProvidersStatus();
+    const tavilyStatus = statuses.find((s) => s.id === "tavily");
+    expect(tavilyStatus?.capabilities).toEqual({
+      options: ["search_depth"],
+      extras: ["answer"],
+      defaults: ["include_answer"],
+    });
+
+    const returnedOptions = tavilyStatus?.capabilities?.options as string[];
+    returnedOptions.push("mutated");
+    expect(mesh.getProvidersStatus("search")[0]?.capabilities?.options).toEqual(["search_depth"]);
+
+    const ddgStatus = statuses.find((s) => s.id === "duckduckgo");
+    const readabilityStatus = statuses.find((s) => s.id === "readability");
+    expect("capabilities" in ddgStatus!).toBe(false);
+    expect("capabilities" in readabilityStatus!).toBe(false);
   });
 });

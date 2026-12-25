@@ -1,7 +1,14 @@
 /**
  * SearchMesh 聚合路由器：收拢缓存、限流、熔断、SSRF 入口校验、回退与 RRF 融合。
  */
+import type { z } from "zod";
 import { ProviderError, redactSecrets, toDegradationEntry } from "./errors.js";
+import {
+  DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+  canonicalizeProviderOptions,
+  findForbiddenOptionKey,
+  sanitizeProviderExtras,
+} from "./extras.js";
 import { fuseSearchResults } from "./fusion.js";
 import { createTimeoutSignal } from "./http.js";
 import type { ProviderRegistry } from "./registry.js";
@@ -18,9 +25,12 @@ import type {
   FetchOutput,
   FetchProvider,
   FetchRouteMode,
+  ProviderCapabilities,
   ProviderContext,
+  ProviderExtrasMap,
   ProviderFetchInput,
   ProviderKind,
+  ProviderOptionsMap,
   ProviderSearchInput,
   ProviderSearchItem,
   ProviderStatus,
@@ -53,6 +63,7 @@ interface SearchBatchOutcome {
   order: number;
   provider: string;
   items: ProviderSearchItem[];
+  extras?: Record<string, unknown>;
 }
 
 interface SearchFailureOutcome {
@@ -75,7 +86,164 @@ function normalizeDomainsForKey(domains?: readonly string[]): string[] {
   ].sort(compareCodeUnits);
 }
 
-function buildSearchCacheKey(input: SearchInput): string {
+function normalizeRequestedProviders(
+  rawProviders: readonly string[] | undefined,
+  knownIds: readonly string[],
+  kind: ProviderKind,
+): string[] | undefined {
+  if (rawProviders === undefined) {
+    return undefined;
+  }
+
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawProviders) {
+    const id = raw.trim().toLowerCase();
+    if (id.length === 0 || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    normalized.push(id);
+  }
+
+  if (normalized.length === 0) {
+    throw new Error(`Invalid providers for ${kind}: must contain at least one provider ID`);
+  }
+
+  const knownSet = new Set(knownIds);
+  const unknown = normalized.filter((id) => !knownSet.has(id));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown ${kind} provider(s): ${unknown.join(", ")}. Valid providers: ${knownIds.join(", ")}`,
+    );
+  }
+  return normalized;
+}
+
+function formatZodIssues(issues: readonly z.core.$ZodIssue[], secrets: readonly string[]): string {
+  const joined = issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+      return `${path}${issue.message}`;
+    })
+    .join("; ");
+  return redactSecrets(joined, secrets);
+}
+
+function validateRequestedProviderOptions(
+  rawOptions: ProviderOptionsMap | undefined,
+  providers: readonly (SearchProvider | FetchProvider)[],
+  kind: ProviderKind,
+  secrets: readonly string[],
+): ProviderOptionsMap | undefined {
+  if (rawOptions === undefined) {
+    return undefined;
+  }
+
+  const forbiddenKey = findForbiddenOptionKey(rawOptions);
+  if (forbiddenKey !== undefined) {
+    throw new Error(`Invalid provider_options for ${kind}: forbidden key "${forbiddenKey}"`);
+  }
+
+  const providerIds = Object.keys(rawOptions);
+  if (providerIds.length === 0) {
+    return undefined;
+  }
+
+  const byId = new Map(providers.map((provider) => [provider.id, provider]));
+  const validated: ProviderOptionsMap = {};
+
+  for (const providerId of providerIds) {
+    const provider = byId.get(providerId);
+    if (provider === undefined) {
+      throw new Error(`Unknown ${kind} provider in provider_options: "${providerId}"`);
+    }
+    if (provider.optionsSchema === undefined) {
+      throw new Error(`Provider "${providerId}" (${kind}) does not accept provider_options`);
+    }
+
+    const parsed = provider.optionsSchema.safeParse(rawOptions[providerId]);
+    if (!parsed.success) {
+      const detail = formatZodIssues(parsed.error.issues, secrets);
+      throw new Error(`Invalid provider_options.${providerId} for ${kind}: ${detail}`);
+    }
+    validated[providerId] = structuredClone(parsed.data);
+  }
+
+  return validated;
+}
+
+function selectCandidates<T extends { readonly id: string }>(
+  defaultList: readonly T[],
+  normalizedProviders: readonly string[] | undefined,
+  validatedOptions: ProviderOptionsMap | undefined,
+): T[] {
+  if (normalizedProviders !== undefined) {
+    const byId = new Map(defaultList.map((provider) => [provider.id, provider]));
+    const selected: T[] = [];
+    for (const id of normalizedProviders) {
+      const provider = byId.get(id);
+      if (provider !== undefined) {
+        selected.push(provider);
+      }
+    }
+    return selected;
+  }
+
+  if (validatedOptions !== undefined) {
+    const byId = new Map(defaultList.map((provider) => [provider.id, provider]));
+    const prioritized: T[] = [];
+    const seen = new Set<string>();
+    for (const id of Object.keys(validatedOptions)) {
+      const provider = byId.get(id);
+      if (provider !== undefined && !seen.has(id)) {
+        prioritized.push(provider);
+        seen.add(id);
+      }
+    }
+    for (const provider of defaultList) {
+      if (!seen.has(provider.id)) {
+        prioritized.push(provider);
+      }
+    }
+    return prioritized;
+  }
+
+  return [...defaultList];
+}
+
+function cloneCapabilities(
+  capabilities: ProviderCapabilities | undefined,
+): ProviderCapabilities | undefined {
+  if (capabilities === undefined) {
+    return undefined;
+  }
+  const cloned: {
+    options?: readonly string[];
+    extras?: readonly string[];
+    defaults?: readonly string[];
+  } = {};
+  if (capabilities.options !== undefined && capabilities.options.length > 0) {
+    cloned.options = [...capabilities.options];
+  }
+  if (capabilities.extras !== undefined && capabilities.extras.length > 0) {
+    cloned.extras = [...capabilities.extras];
+  }
+  if (capabilities.defaults !== undefined && capabilities.defaults.length > 0) {
+    cloned.defaults = [...capabilities.defaults];
+  }
+  return Object.keys(cloned).length > 0 ? cloned : undefined;
+}
+
+function cloneProviderExtrasMap(extras: ProviderExtrasMap): ProviderExtrasMap {
+  return structuredClone(extras);
+}
+
+function buildSearchCacheKey(
+  input: SearchInput,
+  normalizedProviders: readonly string[] | undefined,
+  validatedOptions: ProviderOptionsMap | undefined,
+): string {
   return `search:${JSON.stringify([
     input.query.trim().toLowerCase(),
     input.maxResults,
@@ -83,37 +251,56 @@ function buildSearchCacheKey(input: SearchInput): string {
     input.freshness?.trim().toLowerCase() ?? "",
     normalizeDomainsForKey(input.includeDomains),
     normalizeDomainsForKey(input.excludeDomains),
+    normalizedProviders ?? [],
+    canonicalizeProviderOptions(validatedOptions),
   ])}`;
 }
 
-function buildFetchCacheKey(input: FetchInput): string {
+function buildFetchCacheKey(
+  input: FetchInput,
+  normalizedProviders: readonly string[] | undefined,
+  validatedOptions: ProviderOptionsMap | undefined,
+): string {
   return `fetch:${JSON.stringify([
     normalizeUrl(input.url),
     input.format,
     input.maxChars,
     input.mode,
+    normalizedProviders ?? [],
+    canonicalizeProviderOptions(validatedOptions),
   ])}`;
 }
 
 function cloneSearchOutput(output: SearchOutput, cacheHit: boolean): SearchOutput {
-  return {
+  const cloned: SearchOutput = {
     results: output.results.map((item) => ({ ...item })),
     usedProviders: [...output.usedProviders],
     degraded: output.degraded.map((entry) => ({ ...entry })),
     cacheHit,
   };
+  if (output.providerExtras !== undefined) {
+    cloned.providerExtras = cloneProviderExtrasMap(output.providerExtras);
+  }
+  return cloned;
 }
 
 function cloneFetchOutput(output: FetchOutput, cacheHit: boolean): FetchOutput {
-  return {
+  const cloned: FetchOutput = {
     ...output,
     usedProviders: [...output.usedProviders],
     degraded: output.degraded.map((entry) => ({ ...entry })),
     cacheHit,
   };
+  if (output.providerExtras !== undefined) {
+    cloned.providerExtras = cloneProviderExtrasMap(output.providerExtras);
+  }
+  return cloned;
 }
 
-function toProviderSearchInput(input: SearchInput): ProviderSearchInput {
+function toProviderSearchInput(
+  input: SearchInput,
+  providerOptions?: Record<string, unknown>,
+): ProviderSearchInput {
   const providerInput: ProviderSearchInput = {
     query: input.query,
     maxResults: input.maxResults,
@@ -126,6 +313,9 @@ function toProviderSearchInput(input: SearchInput): ProviderSearchInput {
   }
   if (input.excludeDomains !== undefined) {
     providerInput.excludeDomains = input.excludeDomains;
+  }
+  if (providerOptions !== undefined) {
+    providerInput.options = structuredClone(providerOptions);
   }
   return providerInput;
 }
@@ -227,23 +417,46 @@ export class SearchMesh {
     return redactSecrets(text, this.config.secrets);
   }
 
+  getProviderOptionSchemas(kind: ProviderKind): Record<string, z.ZodType<Record<string, unknown>>> {
+    const providers =
+      kind === "search"
+        ? this.registry.listSearch(this.config.searchOrder)
+        : this.registry.listFetch(this.config.fetchOrder);
+    const schemas: Record<string, z.ZodType<Record<string, unknown>>> = {};
+    for (const provider of providers) {
+      if (provider.optionsSchema !== undefined) {
+        schemas[provider.id] = provider.optionsSchema;
+      }
+    }
+    return schemas;
+  }
+
   async search(input: SearchInput, parentSignal?: AbortSignal): Promise<SearchOutput> {
+    const defaultCandidates = this.registry.listSearch(this.config.searchOrder);
+    const knownIds = defaultCandidates.map((provider) => provider.id);
+    const normalizedProviders = normalizeRequestedProviders(input.providers, knownIds, "search");
+    const validatedOptions = validateRequestedProviderOptions(
+      input.providerOptions,
+      defaultCandidates,
+      "search",
+      this.config.secrets,
+    );
+
     if (input.maxResults <= 0) {
       return { results: [], usedProviders: [], degraded: [], cacheHit: false };
     }
 
-    const cacheKey = buildSearchCacheKey(input);
+    const cacheKey = buildSearchCacheKey(input, normalizedProviders, validatedOptions);
     const cached = this.cache.get(cacheKey, this.now());
     if (cached?.kind === "search") {
       return cloneSearchOutput(cached.value, true);
     }
 
-    const candidates = this.registry.listSearch(this.config.searchOrder);
-    const providerInput = toProviderSearchInput(input);
+    const candidates = selectCandidates(defaultCandidates, normalizedProviders, validatedOptions);
     const output =
       input.mode === "fuse"
-        ? await this.searchFuse(candidates, providerInput, input.mode, parentSignal)
-        : await this.searchFallback(candidates, providerInput, input.mode, parentSignal);
+        ? await this.searchFuse(candidates, input, validatedOptions, parentSignal)
+        : await this.searchFallback(candidates, input, validatedOptions, parentSignal);
 
     if (output.usedProviders.length > 0) {
       this.cache.set(
@@ -256,6 +469,16 @@ export class SearchMesh {
   }
 
   async fetch(input: FetchInput, parentSignal?: AbortSignal): Promise<FetchOutput> {
+    const defaultCandidates = this.registry.listFetch(this.config.fetchOrder);
+    const knownIds = defaultCandidates.map((provider) => provider.id);
+    const normalizedProviders = normalizeRequestedProviders(input.providers, knownIds, "fetch");
+    const validatedOptions = validateRequestedProviderOptions(
+      input.providerOptions,
+      defaultCandidates,
+      "fetch",
+      this.config.secrets,
+    );
+
     // 入口 SSRF 校验优先于缓存读取，确保被拦截地址绝不会命中旧缓存或触发上游调用。
     if (this.validateFetchUrl !== undefined) {
       const { signal, dispose } = this.withTimeoutSignal(parentSignal);
@@ -270,18 +493,13 @@ export class SearchMesh {
       }
     }
 
-    const cacheKey = buildFetchCacheKey(input);
+    const cacheKey = buildFetchCacheKey(input, normalizedProviders, validatedOptions);
     const cached = this.cache.get(cacheKey, this.now());
     if (cached?.kind === "fetch") {
       return cloneFetchOutput(cached.value, true);
     }
 
-    const candidates = this.registry.listFetch(this.config.fetchOrder);
-    const providerInput: ProviderFetchInput = {
-      url: input.url,
-      format: input.format,
-      maxChars: input.maxChars,
-    };
+    const candidates = selectCandidates(defaultCandidates, normalizedProviders, validatedOptions);
     const degraded: DegradationEntry[] = [];
 
     for (const provider of candidates) {
@@ -291,6 +509,16 @@ export class SearchMesh {
       }
       if (!this.tryAcquireProvider(provider, input.mode, degraded)) {
         continue;
+      }
+
+      const providerInput: ProviderFetchInput = {
+        url: input.url,
+        format: input.format,
+        maxChars: input.maxChars,
+      };
+      const optionsSlice = validatedOptions?.[provider.id];
+      if (optionsSlice !== undefined) {
+        providerInput.options = structuredClone(optionsSlice);
       }
 
       const { signal, dispose } = this.withTimeoutSignal(parentSignal);
@@ -321,6 +549,16 @@ export class SearchMesh {
           degraded,
           cacheHit: false,
         };
+        if (result.extras !== undefined) {
+          const sanitized = sanitizeProviderExtras(
+            result.extras,
+            this.config.secrets,
+            provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+          );
+          if (sanitized !== undefined) {
+            output.providerExtras = { [provider.id]: sanitized };
+          }
+        }
         this.cache.set(
           cacheKey,
           { kind: "fetch", value: cloneFetchOutput(output, false) },
@@ -370,8 +608,8 @@ export class SearchMesh {
 
   private async searchFallback(
     candidates: readonly SearchProvider[],
-    input: ProviderSearchInput,
-    mode: RouteMode,
+    input: SearchInput,
+    validatedOptions: ProviderOptionsMap | undefined,
     parentSignal?: AbortSignal,
   ): Promise<SearchOutput> {
     const degraded: DegradationEntry[] = [];
@@ -385,23 +623,32 @@ export class SearchMesh {
       if (provider === undefined) {
         continue;
       }
-      if (!this.tryAcquireProvider(provider, mode, degraded)) {
+      if (!this.tryAcquireProvider(provider, input.mode, degraded)) {
         continue;
       }
 
-      const outcome = await this.invokeSearchProvider(provider, index, input, parentSignal);
+      const outcome = await this.invokeSearchProvider(
+        provider,
+        index,
+        toProviderSearchInput(input, validatedOptions?.[provider.id]),
+        parentSignal,
+      );
       if (parentSignal?.aborted) {
         appendCallerAborted(degraded);
         return { results: [], usedProviders: [], degraded, cacheHit: false };
       }
       if (outcome.ok) {
         const sliced = outcome.items.slice(0, input.maxResults);
-        return {
+        const output: SearchOutput = {
           results: sliced.map((item) => toSearchResultItem(item, provider.id)),
           usedProviders: [provider.id],
           degraded,
           cacheHit: false,
         };
+        if (outcome.extras !== undefined) {
+          output.providerExtras = { [provider.id]: outcome.extras };
+        }
+        return output;
       }
       degraded.push(outcome.degraded);
     }
@@ -411,8 +658,8 @@ export class SearchMesh {
 
   private async searchFuse(
     candidates: readonly SearchProvider[],
-    input: ProviderSearchInput,
-    mode: RouteMode,
+    input: SearchInput,
+    validatedOptions: ProviderOptionsMap | undefined,
     parentSignal?: AbortSignal,
   ): Promise<SearchOutput> {
     const targetCount = Math.max(1, this.config.fuseMaxProviders);
@@ -435,14 +682,14 @@ export class SearchMesh {
         if (candidate === undefined) {
           break;
         }
-        if (!this.tryAcquireProvider(candidate, mode, degraded)) {
+        if (!this.tryAcquireProvider(candidate, input.mode, degraded)) {
           continue;
         }
 
         const task: Promise<void> = this.invokeSearchProvider(
           candidate,
           currentIndex,
-          input,
+          toProviderSearchInput(input, validatedOptions?.[candidate.id]),
           parentSignal,
         )
           .then((outcome) => {
@@ -484,12 +731,22 @@ export class SearchMesh {
       return { results: [], usedProviders: [], degraded, cacheHit: false };
     }
 
-    return {
+    const output: SearchOutput = {
       results,
       usedProviders: successful.map((batch) => batch.provider),
       degraded,
       cacheHit: false,
     };
+    const providerExtras: ProviderExtrasMap = {};
+    for (const batch of successful) {
+      if (batch.extras !== undefined) {
+        providerExtras[batch.provider] = batch.extras;
+      }
+    }
+    if (Object.keys(providerExtras).length > 0) {
+      output.providerExtras = providerExtras;
+    }
+    return output;
   }
 
   private async invokeSearchProvider(
@@ -500,8 +757,12 @@ export class SearchMesh {
   ): Promise<SearchInvokeOutcome> {
     const { signal, dispose } = this.withTimeoutSignal(parentSignal);
     try {
-      const items = await provider.search(input, this.createProviderContext(signal));
-      const filtered = filterSearchItems(items, input);
+      const ctx = this.createProviderContext(signal);
+      const batch =
+        provider.searchWithExtras !== undefined
+          ? await provider.searchWithExtras(input, ctx)
+          : { items: await provider.search(input, ctx) };
+      const filtered = filterSearchItems(batch.items, input);
       this.breaker.recordSuccess(provider.id);
       if (filtered.length === 0) {
         return {
@@ -509,7 +770,23 @@ export class SearchMesh {
           degraded: { provider: provider.id, reason: "empty_results" },
         };
       }
-      return { ok: true, order, provider: provider.id, items: filtered };
+      const outcome: SearchBatchOutcome = {
+        ok: true,
+        order,
+        provider: provider.id,
+        items: filtered,
+      };
+      if (batch.extras !== undefined) {
+        const sanitized = sanitizeProviderExtras(
+          batch.extras,
+          this.config.secrets,
+          provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+        );
+        if (sanitized !== undefined) {
+          outcome.extras = sanitized;
+        }
+      }
+      return outcome;
     } catch (err) {
       if (parentSignal?.aborted || isSsrfBlockedError(err)) {
         this.breaker.recordSuccess(provider.id);
@@ -591,7 +868,7 @@ export class SearchMesh {
   ): ProviderStatus {
     const configured = provider.isConfigured(this.config);
     const circuitState = this.breaker.getState(provider.id, currentNow);
-    return {
+    const status: ProviderStatus = {
       id: provider.id,
       kind: provider.kind,
       costTier: provider.costTier,
@@ -601,5 +878,10 @@ export class SearchMesh {
       rateLimitQps: this.getEffectiveRateLimitQps(provider),
       priority,
     };
+    const capabilities = cloneCapabilities(provider.capabilities);
+    if (capabilities !== undefined) {
+      status.capabilities = capabilities;
+    }
+    return status;
   }
 }

@@ -31,3 +31,11 @@ _Avoid_: Clean URL, canonical link
 **Fusion Score**:
 在 `fuse` **Route Mode** 下，使用 Reciprocal Rank Fusion（RRF）将多个 **Provider** 的结果排名合并得到的统一排序分。
 _Avoid_: Relevance score, merged weight
+
+**Balanced Profile**:
+未显式指定单渠道选项时各 **Provider** 采用的默认配置档——启用高信噪比、低成本的特色输出，默认关闭高费用或高 token 噪音载荷。
+_Avoid_: Full mode, default raw
+
+**Provider Extras**:
+单个 **Provider** 在统一公共结果之外，按自身 ID 命名空间回传、经白名单校验且受体积上限与脱敏约束的可选结构化信息。
+_Avoid_: Raw payload, vendor blob

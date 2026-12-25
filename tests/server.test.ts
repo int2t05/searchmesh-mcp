@@ -2,8 +2,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
+import { z } from "zod";
 import type { SearchMesh } from "../src/core/mesh.js";
 import { PACKAGE_NAME, PACKAGE_VERSION } from "../src/core/meta.js";
+import { ProviderRegistry } from "../src/core/registry.js";
 import type { DnsLookupFn } from "../src/core/ssrf.js";
 import type { FetchLike } from "../src/core/types.js";
 import { createMcpServer, createSearchMesh, type CreateSearchMeshOptions } from "../src/server.js";
@@ -109,6 +111,8 @@ describe("MCP Server", () => {
       "include_domains",
       "max_results",
       "mode",
+      "provider_options",
+      "providers",
       "query",
     ]);
 
@@ -118,6 +122,8 @@ describe("MCP Server", () => {
       "format",
       "max_chars",
       "mode",
+      "provider_options",
+      "providers",
       "url",
     ]);
   });
@@ -652,5 +658,186 @@ describe("MCP Server", () => {
         new Promise<void>((resolve) => targetServer.close(() => resolve())),
       ]);
     }
+  });
+
+  it("exposes dynamic provider_options schemas, emits provider_extras/capabilities conditionally, and rejects invalid inputs", async () => {
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      id: "tavily",
+      kind: "search",
+      costTier: "free_key",
+      defaultRateLimitQps: 10,
+      optionsSchema: z
+        .object({
+          search_depth: z.enum(["basic", "advanced"]).optional(),
+          include_answer: z.boolean().optional(),
+        })
+        .strict(),
+      capabilities: {
+        options: ["search_depth", "include_answer"],
+        extras: ["answer"],
+        defaults: ["include_answer"],
+      },
+      isConfigured: () => true,
+      search: () => Promise.resolve([]),
+      searchWithExtras: (input) =>
+        Promise.resolve({
+          items: [{ title: "TV", url: "https://tavily.test/doc", snippet: "ok" }],
+          ...(input.options?.["include_answer"] === true ? { extras: { answer: "42" } } : {}),
+        }),
+    });
+    registry.registerSearch({
+      id: "duckduckgo",
+      kind: "search",
+      costTier: "free_keyless",
+      defaultRateLimitQps: 10,
+      isConfigured: () => true,
+      search: () => Promise.resolve([{ title: "DDG", url: "https://ddg.test", snippet: "ok" }]),
+    });
+    registry.registerFetch({
+      id: "firecrawl",
+      kind: "fetch",
+      costTier: "free_key",
+      defaultRateLimitQps: 10,
+      optionsSchema: z
+        .object({
+          only_main_content: z.boolean().optional(),
+        })
+        .strict(),
+      capabilities: {
+        options: ["only_main_content"],
+        extras: ["metadata"],
+      },
+      isConfigured: () => true,
+      fetch: (input) =>
+        Promise.resolve({
+          url: input.url,
+          finalUrl: input.url,
+          title: "FC",
+          content: "clean body",
+          ...(input.options?.["only_main_content"] === true
+            ? { extras: { metadata: { title: "FC" } } }
+            : {}),
+        }),
+    });
+
+    const client = await createTestClient({
+      env: {
+        SEARCHMESH_SEARCH_ORDER: "duckduckgo,tavily",
+        SEARCHMESH_FETCH_ORDER: "firecrawl",
+      },
+      registry,
+    });
+
+    const { tools } = await client.listTools();
+    const webSearch = tools.find((tool) => tool.name === "web_search");
+    const searchProps = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const searchProviderOpts = searchProps?.["provider_options"];
+    expect(searchProviderOpts?.["type"]).toBe("object");
+    expect(searchProviderOpts?.["additionalProperties"]).toBe(false);
+    expect(Object.keys((searchProviderOpts?.["properties"] as Record<string, unknown>) ?? {})).toEqual([
+      "tavily",
+    ]);
+
+    const webFetch = tools.find((tool) => tool.name === "web_fetch");
+    const fetchProps = webFetch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    expect(
+      Object.keys(
+        (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown>) ?? {},
+      ),
+    ).toEqual(["firecrawl"]);
+
+    // providers_status 仅在声明 capabilities 时输出
+    const statusRes = parseJsonResult<{ providers: Array<Record<string, unknown>> }>(
+      await client.callTool({ name: "providers_status", arguments: {} }),
+    );
+    const tavilyStatus = statusRes.payload.providers.find((p) => p["id"] === "tavily");
+    const ddgStatus = statusRes.payload.providers.find((p) => p["id"] === "duckduckgo");
+    const firecrawlStatus = statusRes.payload.providers.find((p) => p["id"] === "firecrawl");
+    expect(tavilyStatus?.["capabilities"]).toEqual({
+      options: ["search_depth", "include_answer"],
+      extras: ["answer"],
+      defaults: ["include_answer"],
+    });
+    expect("capabilities" in ddgStatus!).toBe(false);
+    expect(firecrawlStatus?.["capabilities"]).toEqual({
+      options: ["only_main_content"],
+      extras: ["metadata"],
+    });
+
+    // 无 extras 时省略 provider_extras；传入 provider_options.tavily 时隐式置顶并输出 provider_extras
+    const plainSearch = parseJsonResult<Record<string, unknown>>(
+      await client.callTool({
+        name: "web_search",
+        arguments: { query: "plain" },
+      }),
+    );
+    expect(plainSearch.isError).toBe(false);
+    expect(plainSearch.payload["used_providers"]).toEqual(["duckduckgo"]);
+    expect("provider_extras" in plainSearch.payload).toBe(false);
+
+    const optSearch = parseJsonResult<Record<string, unknown>>(
+      await client.callTool({
+        name: "web_search",
+        arguments: {
+          query: "with-options",
+          provider_options: { tavily: { search_depth: "basic", include_answer: true } },
+        },
+      }),
+    );
+    expect(optSearch.isError).toBe(false);
+    expect(optSearch.payload["used_providers"]).toEqual(["tavily"]);
+    expect(optSearch.payload["provider_extras"]).toEqual({ tavily: { answer: "42" } });
+
+    const optFetch = parseJsonResult<Record<string, unknown>>(
+      await client.callTool({
+        name: "web_fetch",
+        arguments: {
+          url: "https://example.com/page",
+          providers: [" FIRECRAWL "],
+          provider_options: { firecrawl: { only_main_content: true } },
+        },
+      }),
+    );
+    expect(optFetch.isError).toBe(false);
+    expect(optFetch.payload["used_providers"]).toEqual(["firecrawl"]);
+    expect(optFetch.payload["provider_extras"]).toEqual({
+      firecrawl: { metadata: { title: "FC" } },
+    });
+
+    // 拒绝空 providers、未知 providers、未知 provider_options ID、未知嵌套键及 __proto__
+    const emptyProviders = await client.callTool({
+      name: "web_search",
+      arguments: { query: "bad", providers: [] },
+    });
+    expect(isErrorResult(emptyProviders)).toBe(true);
+
+    const unknownProvider = await client.callTool({
+      name: "web_search",
+      arguments: { query: "bad", providers: ["nonexistent"] },
+    });
+    expect(isErrorResult(unknownProvider)).toBe(true);
+
+    const unknownOptionProvider = await client.callTool({
+      name: "web_search",
+      arguments: { query: "bad", provider_options: { ghost: {} } },
+    });
+    expect(isErrorResult(unknownOptionProvider)).toBe(true);
+
+    const unknownNestedKey = await client.callTool({
+      name: "web_search",
+      arguments: { query: "bad", provider_options: { tavily: { bogus: true } } },
+    });
+    expect(isErrorResult(unknownNestedKey)).toBe(true);
+
+    const protoPayload = JSON.parse('{"query":"bad","provider_options":{"__proto__":{"x":1}}}') as Record<
+      string,
+      unknown
+    >;
+    const protoResult = await client.callTool({
+      name: "web_search",
+      arguments: protoPayload,
+    });
+    expect(isErrorResult(protoResult)).toBe(true);
   });
 });
