@@ -53,14 +53,19 @@
 
 常用环境变量包括 `EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`DEEPSEEK_API_KEY`、`FIRECRAWL_API_KEY`、`JINA_API_KEY`、`SEARXNG_BASE_URL` 以及 `SEARCHMESH_SEARCH_ORDER` / `SEARCHMESH_FETCH_ORDER` 等；未设置的 Key 对应 Provider 会自动跳过。
 
+## 代理环境
+
+在 Node 22+ / 24 下若通过 `HTTP_PROXY` / `HTTPS_PROXY` 走代理访问上游，需显式传入 `NODE_USE_ENV_PROXY=1`；Node 20 默认不识别环境变量代理配置。
+
 ## 本地开发与门禁
 
 ```bash
 npm install
 npm run verify
+npm audit --audit-level=high
 ```
 
-`npm run verify` 会依次运行：`check:docs`（Markdown 相对死链与退役标识校验）→ `lint`（零警告）→ `typecheck` → `test` → `build`（并赋予 `dist/index.js` 可执行权限）。
+`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`、`test`（含覆盖率）、`build`（并赋予 `dist/index.js` 可执行权限）、`stdio` 冒烟与打包校验；另有 `npm audit --audit-level=high` 用于依赖漏洞审计。
 
 ## 协作文档
 
