@@ -2,13 +2,14 @@
  * Search Provider 适配器共享纯函数：参数钳制、摘要截断、时效换算与域名操作符拼装。
  */
 import { FRESHNESS_VALUES, type Freshness } from "../../core/types.js";
+import { normalizeDomainPattern } from "../../core/url.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VALID_FRESHNESS: ReadonlySet<string> = new Set(FRESHNESS_VALUES);
 const SAFE_DOMAIN_PATTERN =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
 
-export const FRESHNESS_DAYS: Readonly<Record<Freshness, number>> = {
+const FRESHNESS_DAYS: Readonly<Record<Freshness, number>> = {
   day: 1,
   week: 7,
   month: 30,
@@ -30,10 +31,13 @@ export function normalizeLimit(value: number, fallback = 5): number {
 }
 
 export function truncateText(text: string, maxChars: number): string {
+  if (maxChars <= 0) {
+    return "";
+  }
   if (text.length <= maxChars) {
     return text;
   }
-  return `${text.slice(0, maxChars - 3)}...`;
+  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
 }
 
 export function normalizeFreshness(freshness: Freshness | undefined): Freshness | undefined {
@@ -64,15 +68,16 @@ export function toFreshnessDateString(
 
 function sanitizeDomain(raw: string): string | undefined {
   const trimmed = raw.trim().toLowerCase();
-  if (trimmed.length === 0) {
+  if (
+    /^[a-z][a-z0-9+.-]*:\/\//.test(trimmed) &&
+    !trimmed.startsWith("http://") &&
+    !trimmed.startsWith("https://")
+  ) {
     return undefined;
   }
-  const withoutScheme = trimmed.replace(/^https?:\/\//, "");
-  const boundaryIndex = withoutScheme.search(/[/?#]/);
-  const authority = boundaryIndex === -1 ? withoutScheme : withoutScheme.slice(0, boundaryIndex);
-  const host = authority.replace(/^\.+|\.+$/g, "");
+  const host = normalizeDomainPattern(trimmed);
   // 仅放行安全域名字符，避免引号、空白或查询操作符注入上游检索语法。
-  if (host.length === 0 || !SAFE_DOMAIN_PATTERN.test(host)) {
+  if (host === undefined || !SAFE_DOMAIN_PATTERN.test(host)) {
     return undefined;
   }
   return host;

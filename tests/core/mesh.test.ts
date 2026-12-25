@@ -1226,4 +1226,156 @@ describe("SearchMesh", () => {
     const firstResult = await firstProbe;
     expect(firstResult.usedProviders).toEqual(["exa"]);
   });
+
+  it("searchFallback 与 fetch 在 await 返回后若 parentSignal 已取消则不返回结果、不写缓存且不污染熔断器", async () => {
+    const searchDeferred = createDeferred<ProviderSearchItem[]>();
+    const fetchDeferred = createDeferred<ProviderFetchResult>();
+    let searchCalls = 0;
+    let fetchCalls = 0;
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "slow-search",
+        handler: () => {
+          searchCalls += 1;
+          return searchDeferred.promise;
+        },
+      }),
+    );
+    registry.registerFetch(
+      makeFetchProvider({
+        id: "slow-fetch",
+        handler: () => {
+          fetchCalls += 1;
+          return fetchDeferred.promise;
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["slow-search"],
+        fetchOrder: ["slow-fetch"],
+        requestTimeoutMs: 5_000,
+      }),
+      registry,
+      failureThreshold: 1,
+      cooldownMs: 60_000,
+    });
+
+    const searchAbort = new AbortController();
+    const pendingSearch = mesh.search(
+      { query: "late-fallback", maxResults: 5, mode: "fallback" },
+      searchAbort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(searchCalls).toBe(1);
+    });
+    searchAbort.abort();
+    searchDeferred.resolve([
+      { title: "Late", url: "https://example.com/late", snippet: "ignored" },
+    ]);
+    const searchOut = await pendingSearch;
+    expect(searchOut.results).toEqual([]);
+    expect(searchOut.usedProviders).toEqual([]);
+    expect(searchOut.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+    expect(mesh.getProvidersStatus("search")[0]?.circuitState).toBe("closed");
+
+    const fetchAbort = new AbortController();
+    const pendingFetch = mesh.fetch(
+      { url: "https://example.com/late", format: "markdown", maxChars: 100, mode: "fallback" },
+      fetchAbort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(fetchCalls).toBe(1);
+    });
+    fetchAbort.abort();
+    fetchDeferred.resolve({
+      url: "https://example.com/late",
+      finalUrl: "https://example.com/late",
+      title: "Late Fetch",
+      content: "should not be cached",
+    });
+    const fetchOut = await pendingFetch;
+    expect(fetchOut.usedProviders).toEqual([]);
+    expect(fetchOut.content).toBe("");
+    expect(fetchOut.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+    expect(mesh.getProvidersStatus("fetch")[0]?.circuitState).toBe("closed");
+
+    // 若错误写入缓存，下一次正常调用不会再次递增调用次数。
+    const retrySearch = await mesh.search({
+      query: "late-fallback",
+      maxResults: 5,
+      mode: "fallback",
+    });
+    const retryFetch = await mesh.fetch({
+      url: "https://example.com/late",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+    });
+    expect(searchCalls).toBe(2);
+    expect(fetchCalls).toBe(2);
+    expect(retrySearch.cacheHit).toBe(false);
+    expect(retryFetch.cacheHit).toBe(false);
+  });
+
+  it("searchFuse 晚到凑满 targetCount 且同时发生 abort 时仍等待在途任务收敛且不返回结果", async () => {
+    const first = createDeferred<ProviderSearchItem[]>();
+    const second = createDeferred<ProviderSearchItem[]>();
+    let secondSettled = false;
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "p1",
+        handler: () => first.promise,
+      }),
+    );
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "p2",
+        handler: () =>
+          second.promise.finally(() => {
+            secondSettled = true;
+          }),
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["p1", "p2"],
+        fuseMaxProviders: 2,
+        requestTimeoutMs: 5_000,
+      }),
+      registry,
+    });
+
+    const controller = new AbortController();
+    const pending = mesh.search(
+      { query: "fuse-converge", maxResults: 5, mode: "fuse" },
+      controller.signal,
+    );
+    await Promise.resolve();
+
+    controller.abort();
+    // p1 晚到成功先唤醒 Promise.race，p2 稍后才结束，search() 必须等 p2 收敛后再返回。
+    first.resolve([{ title: "Late P1", url: "https://example.com/p1", snippet: "ok" }]);
+    setTimeout(() => {
+      second.resolve([{ title: "Late P2", url: "https://example.com/p2", snippet: "ok" }]);
+    }, 15);
+
+    const output = await pending;
+    expect(secondSettled).toBe(true);
+    expect(output.results).toEqual([]);
+    expect(output.usedProviders).toEqual([]);
+    expect(output.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+  });
 });

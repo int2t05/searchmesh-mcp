@@ -2,78 +2,55 @@
  * 隔离式 HTTP/HTTPS 出站代理工厂与 NO_PROXY（含 CIDR/IPv6）绕过匹配。
  * 使用独立的 undici Agent/EnvHttpProxyAgent，不调用 setGlobalDispatcher 污染全局状态。
  */
-import { isIPv4, isIPv6 } from "node:net";
+import { isIPv6 } from "node:net";
 import {
   Agent,
   EnvHttpProxyAgent,
   fetch as undiciFetch,
   type BodyInit as UndiciBodyInit,
+  type Dispatcher,
   type RequestInit as UndiciRequestInit,
 } from "undici";
+import {
+  ipv6HextetsToBigInt,
+  parseIpv4ToUint32,
+  parseIpv6ToHextets,
+  splitIpv6ZoneId,
+  stripBrackets,
+} from "./ip.js";
 import type { FetchLike, ProxyConfig } from "./types.js";
 
 const DIGITS_ONLY = /^\d+$/;
 const HOST_PORT_PATTERN = /^([^:]+):(\d+)$/;
 
-function parseIpv4ToUint32(ip: string): number | undefined {
-  if (!isIPv4(ip)) {
+interface ParsedIpv6 {
+  value: bigint;
+  zone?: string;
+}
+
+const proxyFetchConfigs = new WeakMap<FetchLike, ProxyConfig>();
+
+export function getProxyConfigForFetch(fetchImpl: FetchLike): ProxyConfig | undefined {
+  return proxyFetchConfigs.get(fetchImpl);
+}
+
+function parseIpv6WithZone(ip: string): ParsedIpv6 | undefined {
+  const split = splitIpv6ZoneId(ip);
+  if (split === undefined) {
     return undefined;
   }
-  const parts = ip.split(".");
-  return (
-    ((Number(parts[0]) << 24) |
-      (Number(parts[1]) << 16) |
-      (Number(parts[2]) << 8) |
-      Number(parts[3])) >>>
-    0
-  );
-}
-
-function parseIpv6Group(group: string): number[] {
-  if (group.length === 0) {
-    return [];
-  }
-  const hextets: number[] = [];
-  for (const part of group.split(":")) {
-    if (part.includes(".")) {
-      const ipv4 = parseIpv4ToUint32(part) ?? 0;
-      hextets.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
-    } else {
-      hextets.push(Number.parseInt(part, 16));
-    }
-  }
-  return hextets;
-}
-
-function parseIpv6ToBigInt(ip: string): bigint | undefined {
-  if (!isIPv6(ip)) {
+  const hextets = parseIpv6ToHextets(split.address);
+  if (hextets === undefined) {
     return undefined;
   }
-  const halves = ip.split("::");
-  let hextets: number[];
-  if (halves.length === 2) {
-    const left = parseIpv6Group(halves[0] ?? "");
-    const right = parseIpv6Group(halves[1] ?? "");
-    const zeroCount = 8 - left.length - right.length;
-    hextets = [...left, ...new Array<number>(zeroCount).fill(0), ...right];
-  } else {
-    hextets = parseIpv6Group(ip);
-  }
-  let value = 0n;
-  for (const hextet of hextets) {
-    value = (value << 16n) | BigInt(hextet);
-  }
-  return value;
-}
-
-function stripBrackets(host: string): string {
-  return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const value = ipv6HextetsToBigInt(hextets);
+  return split.zone !== undefined ? { value, zone: split.zone.toLowerCase() } : { value };
 }
 
 function matchesCidrEntry(
   entry: string,
   targetIpv4: number | undefined,
-  targetIpv6: bigint | undefined,
+  targetIpv6: ParsedIpv6 | undefined,
 ): boolean {
   const slashIndex = entry.indexOf("/");
   const ipPart = stripBrackets(entry.slice(0, slashIndex));
@@ -95,16 +72,20 @@ function matchesCidrEntry(
     return targetIpv4 >>> shift === cidrIpv4 >>> shift;
   }
 
-  const cidrIpv6 = parseIpv6ToBigInt(ipPart);
+  const cidrIpv6 = parseIpv6WithZone(ipPart);
   if (cidrIpv6 !== undefined) {
     if (prefix > 128 || targetIpv6 === undefined) {
+      return false;
+    }
+    // CIDR 声明 zone id 时必须精确匹配目标 zone，避免跨接口误绕过。
+    if (cidrIpv6.zone !== undefined && cidrIpv6.zone !== targetIpv6.zone) {
       return false;
     }
     if (prefix === 0) {
       return true;
     }
     const shift = BigInt(128 - prefix);
-    return targetIpv6 >> shift === cidrIpv6 >> shift;
+    return targetIpv6.value >> shift === cidrIpv6.value >> shift;
   }
 
   return false;
@@ -169,7 +150,7 @@ export function shouldBypassProxy(rawUrl: string, noProxy: string | undefined): 
           ? 80
           : 0;
   const targetIpv4 = parseIpv4ToUint32(targetHost);
-  const targetIpv6 = targetIpv4 === undefined ? parseIpv6ToBigInt(targetHost) : undefined;
+  const targetIpv6 = targetIpv4 === undefined ? parseIpv6WithZone(targetHost) : undefined;
 
   for (const rawEntry of entries) {
     if (rawEntry === "*") {
@@ -195,15 +176,35 @@ export function shouldBypassProxy(rawUrl: string, noProxy: string | undefined): 
       continue;
     }
 
-    const entryIpv6 = parseIpv6ToBigInt(normalizedEntry);
+    const entryIpv6 = parseIpv6WithZone(normalizedEntry);
     if (entryIpv6 !== undefined) {
-      if (targetIpv6 === entryIpv6) {
+      if (
+        targetIpv6 !== undefined &&
+        targetIpv6.value === entryIpv6.value &&
+        targetIpv6.zone === entryIpv6.zone
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (normalizedEntry.includes("%")) {
+      continue;
+    }
+
+    const entryIpv4 = parseIpv4ToUint32(normalizedEntry);
+    if (entryIpv4 !== undefined) {
+      if (targetIpv4 === entryIpv4) {
         return true;
       }
       continue;
     }
 
-    if (targetHost === normalizedEntry || targetHost.endsWith(`.${normalizedEntry}`)) {
+    // 仅对非 IP 字面量做域名后缀匹配，防止 .1 / 1 / .4 误命中 IPv4 字面量。
+    if (
+      targetIpv4 === undefined &&
+      targetIpv6 === undefined &&
+      (targetHost === normalizedEntry || targetHost.endsWith(`.${normalizedEntry}`))
+    ) {
       return true;
     }
   }
@@ -211,18 +212,141 @@ export function shouldBypassProxy(rawUrl: string, noProxy: string | undefined): 
   return false;
 }
 
-async function normalizeBody(body: BodyInit | null | undefined): Promise<UndiciBodyInit | undefined> {
-  if (body === null || body === undefined) {
-    return undefined;
-  }
-  if (typeof body === "string" || body instanceof URLSearchParams || body instanceof ArrayBuffer) {
-    return body;
-  }
-  // 跨 Node 内置与 npm undici 实例传递 Blob/FormData/ReadableStream/TypedArray 时统一读取为字节。
-  return new Uint8Array(await new Response(body).arrayBuffer());
+function toAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
 }
 
-function shouldUseProxyForUrl(rawUrl: string, proxy: ProxyConfig): boolean {
+async function readResponseBytesWithSignal(
+  response: Response,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array> {
+  const stream = response.body;
+  if (stream === null) {
+    return new Uint8Array(0);
+  }
+  if (signal === undefined) {
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  // 使用 reader.cancel() 而非 body.cancel()，确保挂起的可读流在 abort 时可解除锁定并触发 cancel 回调。
+  const reader = stream.getReader();
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      void reader.cancel().catch(() => undefined);
+      reject(toAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+  try {
+    for (;;) {
+      const readPromise = reader.read();
+      readPromise.catch(() => undefined);
+      const { done, value } = await Promise.race([readPromise, abortPromise]);
+      if (done) {
+        break;
+      }
+      chunks.push(value);
+      totalLength += value.byteLength;
+    }
+  } finally {
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  const merged = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function normalizeBody(
+  body: BodyInit | null | undefined,
+  signal: AbortSignal | undefined,
+): Promise<{ body: UndiciBodyInit | undefined; contentType: string | undefined }> {
+  if (body === null || body === undefined) {
+    return { body: undefined, contentType: undefined };
+  }
+  if (typeof body === "string" || body instanceof URLSearchParams || body instanceof ArrayBuffer) {
+    return { body, contentType: undefined };
+  }
+  if (signal?.aborted) {
+    if (body instanceof ReadableStream) {
+      await body.cancel().catch(() => undefined);
+    }
+    throw toAbortError(signal);
+  }
+  // 跨 Node 内置与 npm undici 实例传递 Blob/FormData/ReadableStream/TypedArray 时统一读取为字节，并保留自动生成的 Content-Type。
+  const tempResponse = new Response(body);
+  const contentType = tempResponse.headers.get("content-type") ?? undefined;
+  const bytes = await readResponseBytesWithSignal(tempResponse, signal);
+  return { body: bytes, contentType };
+}
+
+export async function buildUndiciRequestInit(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  dispatcher: Dispatcher,
+): Promise<{ url: string; init: UndiciRequestInit }> {
+  let requestInput: Request | undefined;
+  let url: string;
+  if (typeof input === "string") {
+    url = input;
+  } else if (input instanceof URL) {
+    url = input.toString();
+  } else {
+    requestInput = input;
+    url = input.url;
+  }
+
+  const method = (init?.method ?? requestInput?.method ?? "GET").toUpperCase();
+  const rawHeaders = init?.headers ?? requestInput?.headers;
+  const rawSignal = init?.signal !== undefined ? init.signal : requestInput?.signal;
+  const signal = rawSignal ?? undefined;
+  const rawRedirect = init?.redirect ?? requestInput?.redirect;
+  const rawBody = init?.body !== undefined ? init.body : requestInput?.body;
+
+  const normalizedBody =
+    method !== "GET" && method !== "HEAD"
+      ? await normalizeBody(rawBody, signal)
+      : { body: undefined, contentType: undefined };
+
+  const headers = new Headers(rawHeaders);
+  if (normalizedBody.contentType !== undefined && !headers.has("content-type")) {
+    headers.set("content-type", normalizedBody.contentType);
+  }
+
+  const undiciInit: UndiciRequestInit = {
+    method,
+    dispatcher,
+  };
+  const headerEntries = Array.from(headers.entries());
+  if (headerEntries.length > 0) {
+    undiciInit.headers = headerEntries;
+  }
+  if (signal !== undefined) {
+    undiciInit.signal = signal;
+  }
+  if (rawRedirect !== undefined) {
+    undiciInit.redirect = rawRedirect;
+  }
+  if (normalizedBody.body !== undefined) {
+    undiciInit.body = normalizedBody.body;
+  }
+
+  return { url, init: undiciInit };
+}
+
+export function shouldUseProxyForUrl(rawUrl: string, proxy: ProxyConfig): boolean {
   try {
     const protocol = new URL(rawUrl).protocol;
     const hasProtocolProxy =
@@ -245,54 +369,23 @@ export function createProxyFetch(proxy: ProxyConfig): {
     noProxy: "",
   });
   const directAgent = new Agent();
+  let closePromise: Promise<void> | undefined;
 
   const fetchImpl: FetchLike = async (input, init) => {
-    let requestInput: Request | undefined;
-    let rawUrl: string;
-    if (typeof input === "string") {
-      rawUrl = input;
-    } else if (input instanceof URL) {
-      rawUrl = input.toString();
-    } else {
-      requestInput = input;
-      rawUrl = input.url;
-    }
-
-    const needsProxy = shouldUseProxyForUrl(rawUrl, proxy);
-
-    const method = (init?.method ?? requestInput?.method ?? "GET").toUpperCase();
-    const rawHeaders = init?.headers ?? requestInput?.headers;
-    const rawSignal = init?.signal !== undefined ? init.signal : requestInput?.signal;
-    const rawRedirect = init?.redirect ?? requestInput?.redirect;
-    const rawBody = init?.body !== undefined ? init.body : requestInput?.body;
-    const body =
-      method !== "GET" && method !== "HEAD" ? await normalizeBody(rawBody) : undefined;
-
-    const undiciInit: UndiciRequestInit = {
-      method,
-      dispatcher: needsProxy ? proxyAgent : directAgent,
-    };
-    if (rawHeaders !== undefined) {
-      undiciInit.headers = Array.from(new Headers(rawHeaders).entries());
-    }
-    if (rawSignal !== undefined) {
-      undiciInit.signal = rawSignal;
-    }
-    if (rawRedirect !== undefined) {
-      undiciInit.redirect = rawRedirect;
-    }
-    if (body !== undefined) {
-      undiciInit.body = body;
-    }
-
-    const response = await undiciFetch(rawUrl, undiciInit);
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const dispatcher = shouldUseProxyForUrl(rawUrl, proxy) ? proxyAgent : directAgent;
+    const { url, init: undiciInit } = await buildUndiciRequestInit(input, init, dispatcher);
+    const response = await undiciFetch(url, undiciInit);
     return response as unknown as Response;
   };
+  proxyFetchConfigs.set(fetchImpl, proxy);
 
   return {
     fetch: fetchImpl,
-    close: async () => {
-      await Promise.all([proxyAgent.close(), directAgent.close()]);
+    close: () => {
+      closePromise ??= Promise.all([proxyAgent.close(), directAgent.close()]).then(() => undefined);
+      return closePromise;
     },
   };
 }

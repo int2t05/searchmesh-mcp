@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
+import { createProxyFetch } from "../../src/core/proxy.js";
 import {
   assertSafePublicUrl,
   type DnsLookupFn,
@@ -123,6 +124,8 @@ describe("isBlockedIp", () => {
       "999.999.999.999",
       "127.0.0.1%eth0",
       "fe80::1%",
+      "%eth0",
+      "fe80::1%a%b",
       "2001:db8:::1",
       "2001:db8::1:2:3:4:5:6:7",
       "1::2::3",
@@ -535,7 +538,7 @@ describe("ssrfSafeFetch", () => {
       expect(observedLookups[2]?.all).toBe(false);
       expect(observedLookups[2]?.result).toBe("93.184.216.34");
 
-      // 3. options.family=6 但解析结果仅含 IPv4 时抛 blocked_url。
+      // 3. options.family=6 但解析结果仅含 IPv4 时抛 network_error，避免误中止回退。
       forceSingleMode = false;
       forceFamily = 6;
       await expect(
@@ -544,13 +547,109 @@ describe("ssrfSafeFetch", () => {
           { method: "GET" },
           { fetch: globalThis.fetch, lookup },
         ),
-      ).rejects.toMatchObject({ reason: "blocked_url" });
+      ).rejects.toMatchObject({ reason: "network_error" });
     } finally {
       vi.doUnmock("undici");
       vi.resetModules();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
+    }
+  });
+
+  it("启用代理但命中 NO_PROXY 或单协议不匹配直连时仍执行连接期 DNS 固定且 lookup 超时重抛 pinnedError", async () => {
+    const { createServer } = await import("node:http");
+    let targetConnections = 0;
+    let proxyConnections = 0;
+
+    const targetServer = createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("should-not-reach");
+    });
+    targetServer.on("connection", () => {
+      targetConnections += 1;
+    });
+    await new Promise<void>((resolve) => {
+      targetServer.listen(0, "127.0.0.1", resolve);
+    });
+    const targetAddr = targetServer.address();
+    if (targetAddr === null || typeof targetAddr === "string") {
+      throw new Error("Expected TCP target address");
+    }
+
+    const proxyServer = createServer();
+    proxyServer.on("connection", () => {
+      proxyConnections += 1;
+    });
+    await new Promise<void>((resolve) => {
+      proxyServer.listen(0, "127.0.0.1", resolve);
+    });
+    const proxyAddr = proxyServer.address();
+    if (proxyAddr === null || typeof proxyAddr === "string") {
+      throw new Error("Expected TCP proxy address");
+    }
+
+    const noProxyClient = createProxyFetch({
+      httpProxy: `http://127.0.0.1:${proxyAddr.port}`,
+      noProxy: "rebind.example.invalid",
+    });
+    const httpsOnlyClient = createProxyFetch({
+      httpsProxy: `http://127.0.0.1:${proxyAddr.port}`,
+    });
+
+    try {
+      const noProxyLookup = vi.fn<DnsLookupFn>(() =>
+        Promise.resolve([{ address: "127.0.0.1", family: 4 }]),
+      );
+      await expect(
+        ssrfSafeFetch(
+          `http://rebind.example.invalid:${targetAddr.port}/bypass`,
+          { method: "GET" },
+          { fetch: noProxyClient.fetch, lookup: noProxyLookup },
+        ),
+      ).rejects.toMatchObject({ reason: "blocked_url" });
+      expect(noProxyLookup).toHaveBeenCalledTimes(1);
+
+      const mismatchLookup = vi.fn<DnsLookupFn>(() =>
+        Promise.resolve([{ address: "127.0.0.1", family: 4 }]),
+      );
+      await expect(
+        ssrfSafeFetch(
+          `http://mismatch.example.invalid:${targetAddr.port}/direct`,
+          { method: "GET" },
+          { fetch: httpsOnlyClient.fetch, lookup: mismatchLookup },
+        ),
+      ).rejects.toMatchObject({ reason: "blocked_url" });
+      expect(mismatchLookup).toHaveBeenCalledTimes(1);
+
+      // lookup 途中触发 abort/timeout 时应重抛 ProviderError("timeout")（pinnedError）。
+      const controller = new AbortController();
+      const hangingLookup = vi.fn<DnsLookupFn>(
+        () =>
+          new Promise(() => {
+            // 故意挂起，由 AbortSignal 触发 timeout。
+          }),
+      );
+      const pending = ssrfSafeFetch(
+        `http://timeout.example.invalid:${targetAddr.port}/slow-dns`,
+        { method: "GET", signal: controller.signal },
+        { fetch: noProxyClient.fetch, lookup: hangingLookup },
+      );
+      await vi.waitFor(() => {
+        expect(hangingLookup).toHaveBeenCalledTimes(1);
+      });
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ reason: "timeout" });
+
+      expect(targetConnections).toBe(0);
+      expect(proxyConnections).toBe(0);
+    } finally {
+      await Promise.all([
+        noProxyClient.close(),
+        httpsOnlyClient.close(),
+        new Promise<void>((resolve) => targetServer.close(() => resolve())),
+        new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+      ]);
     }
   });
 });

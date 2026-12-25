@@ -273,10 +273,14 @@ describe("JinaFetchProvider", () => {
     });
 
     await provider.fetch(
+      { url: "https://example.com/a", format: "markdown", maxChars: 1000 },
+      createContext(fetchStub, { jinaApiKey: "   " }),
+    );
+    await provider.fetch(
       { url: "https://example.com/a", format: "text", maxChars: 1000 },
       createContext(fetchStub, { jinaApiKey: "jina-key-999" }),
     );
-    expect(seenAuth).toEqual([null, "Bearer jina-key-999"]);
+    expect(seenAuth).toEqual([null, null, "Bearer jina-key-999"]);
   });
 
   it("finalUrl 按 data.finalUrl -> data.url -> input.url 回退，异常响应与错误脱敏", async () => {

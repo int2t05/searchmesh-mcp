@@ -2,9 +2,22 @@
  * SSRF 防护：IP 段拦截、公共 URL/DNS 校验与逐跳复检重定向抓取。
  */
 import { lookup as dnsLookup } from "node:dns/promises";
-import { isIP, isIPv4, isIPv6 } from "node:net";
-import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
+import { isIP } from "node:net";
+import { Agent, fetch as undiciFetch } from "undici";
 import { ProviderError } from "./errors.js";
+import {
+  ipv4ToUint32,
+  parseIpv4ToUint32,
+  parseIpv6ToHextets,
+  splitIpv6ZoneId,
+  stripBrackets,
+  type Ipv6Hextets,
+} from "./ip.js";
+import {
+  buildUndiciRequestInit,
+  getProxyConfigForFetch,
+  shouldUseProxyForUrl,
+} from "./proxy.js";
 import type { FetchLike } from "./types.js";
 
 export interface DnsLookupAddress {
@@ -13,8 +26,6 @@ export interface DnsLookupAddress {
 }
 
 export type DnsLookupFn = (hostname: string) => Promise<DnsLookupAddress[]>;
-
-type Ipv6Hextets = readonly [number, number, number, number, number, number, number, number];
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
@@ -36,25 +47,6 @@ const BLOCKED_IPV4_CIDRS: readonly (readonly [number, number])[] = [
   [ipv4ToUint32(240, 0, 0, 0), 4],
 ];
 
-function ipv4ToUint32(a: number, b: number, c: number, d: number): number {
-  return (((a << 24) | (b << 16) | (c << 8) | d) >>> 0);
-}
-
-function parseIpv4ToUint32(ip: string): number | undefined {
-  if (!isIPv4(ip)) {
-    return undefined;
-  }
-  const parts = ip.split(".");
-  if (parts.length !== 4) {
-    return undefined;
-  }
-  const a = Number(parts[0]);
-  const b = Number(parts[1]);
-  const c = Number(parts[2]);
-  const d = Number(parts[3]);
-  return ipv4ToUint32(a, b, c, d);
-}
-
 function isBlockedIpv4(addr: number): boolean {
   for (const [base, prefix] of BLOCKED_IPV4_CIDRS) {
     const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
@@ -63,86 +55,6 @@ function isBlockedIpv4(addr: number): boolean {
     }
   }
   return false;
-}
-
-function parseIpv6SegmentGroup(group: string): number[] | undefined {
-  if (group.length === 0) {
-    return [];
-  }
-  const parts = group.split(":");
-  const hextets: number[] = [];
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-    if (part === undefined || part.length === 0) {
-      return undefined;
-    }
-    if (part.includes(".")) {
-      if (i !== parts.length - 1) {
-        return undefined;
-      }
-      const ipv4 = parseIpv4ToUint32(part);
-      if (ipv4 === undefined) {
-        return undefined;
-      }
-      hextets.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
-    } else {
-      const value = Number.parseInt(part, 16);
-      if (!Number.isFinite(value) || value < 0 || value > 0xffff) {
-        return undefined;
-      }
-      hextets.push(value);
-    }
-  }
-  return hextets;
-}
-
-function parseIpv6ToHextets(ip: string): Ipv6Hextets | undefined {
-  if (!isIPv6(ip)) {
-    return undefined;
-  }
-  const halves = ip.split("::");
-  if (halves.length > 2) {
-    return undefined;
-  }
-
-  let merged: number[];
-  if (halves.length === 2) {
-    const left = parseIpv6SegmentGroup(halves[0] ?? "");
-    const right = parseIpv6SegmentGroup(halves[1] ?? "");
-    if (left === undefined || right === undefined) {
-      return undefined;
-    }
-    const zeroCount = 8 - left.length - right.length;
-    if (zeroCount < 1) {
-      return undefined;
-    }
-    merged = [...left, ...new Array<number>(zeroCount).fill(0), ...right];
-  } else {
-    const all = parseIpv6SegmentGroup(ip);
-    if (all === undefined) {
-      return undefined;
-    }
-    merged = all;
-  }
-
-  if (merged.length !== 8) {
-    return undefined;
-  }
-  const [h0, h1, h2, h3, h4, h5, h6, h7] = merged;
-  if (
-    h0 === undefined ||
-    h1 === undefined ||
-    h2 === undefined ||
-    h3 === undefined ||
-    h4 === undefined ||
-    h5 === undefined ||
-    h6 === undefined ||
-    h7 === undefined
-  ) {
-    return undefined;
-  }
-  return [h0, h1, h2, h3, h4, h5, h6, h7];
 }
 
 function isBlockedIpv6(h: Ipv6Hextets): boolean {
@@ -208,14 +120,13 @@ export function isBlockedIp(ip: string): boolean {
     return isBlockedIpv4(ipv4);
   }
 
-  // 剥离可选 IPv6 zone id（如 fe80::1%eth0）；空 zone id 视为非法并保守拦截。
-  const zoneIndex = trimmed.indexOf("%");
-  const baseIpv6 = zoneIndex === -1 ? trimmed : trimmed.slice(0, zoneIndex);
-  if (zoneIndex !== -1 && zoneIndex === trimmed.length - 1) {
+  // 剥离可选 IPv6 zone id（如 fe80::1%eth0）；空或非法 zone id 保守拦截。
+  const split = splitIpv6ZoneId(trimmed);
+  if (split === undefined) {
     return true;
   }
 
-  const ipv6 = parseIpv6ToHextets(baseIpv6);
+  const ipv6 = parseIpv6ToHextets(split.address);
   if (ipv6 === undefined) {
     return true;
   }
@@ -270,9 +181,7 @@ async function lookupWithSignal(
 }
 
 function normalizeHostname(rawHostname: string): string {
-  const lower = rawHostname.toLowerCase();
-  const unbracketed = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
-  return unbracketed.replace(/\.+$/, "");
+  return stripBrackets(rawHostname.toLowerCase()).replace(/\.+$/, "");
 }
 
 function parseAndValidateUrlEntry(rawUrl: string): {
@@ -386,8 +295,9 @@ async function fetchWithPinnedDns(
                 : addresses;
             const [first] = selected;
             if (first === undefined) {
+              // 已校验为公网地址但缺少目标协议族属连通性问题，避免误标 blocked_url 中止回退。
               const err = new ProviderError(
-                "blocked_url",
+                "network_error",
                 `DNS lookup returned no IPv${String(family)} addresses for host: ${normalizedHost}`,
               );
               pinnedError = err;
@@ -414,25 +324,13 @@ async function fetchWithPinnedDns(
     },
   });
 
-  const undiciInit: UndiciRequestInit = {
-    redirect: "manual",
-    dispatcher: agent,
-  };
-  if (init.method !== undefined) {
-    undiciInit.method = init.method;
-  }
-  if (init.headers !== undefined) {
-    undiciInit.headers = Array.from(new Headers(init.headers).entries());
-  }
-  if (signal !== undefined) {
-    undiciInit.signal = signal;
-  }
-  if (init.body !== undefined && init.body !== null) {
-    undiciInit.body = new Uint8Array(await new Response(init.body).arrayBuffer());
-  }
-
   try {
-    const response = await undiciFetch(safeUrl.toString(), undiciInit);
+    const { url, init: undiciInit } = await buildUndiciRequestInit(
+      safeUrl,
+      { ...init, redirect: "manual" },
+      agent,
+    );
+    const response = await undiciFetch(url, undiciInit);
     return response as unknown as Response;
   } catch (err) {
     if (pinnedError !== undefined) {
@@ -451,19 +349,22 @@ export async function ssrfSafeFetch(
   deps: { fetch: FetchLike; lookup?: DnsLookupFn; maxRedirects?: number },
 ): Promise<{ response: Response; finalUrl: string }> {
   const maxRedirects = deps.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-  const isDirectFetch = deps.fetch === globalThis.fetch;
+  const proxyConfig = getProxyConfigForFetch(deps.fetch);
   let currentUrl = rawUrl;
 
   for (let redirects = 0; ; redirects += 1) {
     let safeUrl: URL;
     let response: Response;
+    const usePinnedDns =
+      deps.fetch === globalThis.fetch ||
+      (proxyConfig !== undefined && !shouldUseProxyForUrl(currentUrl, proxyConfig));
 
-    if (isDirectFetch) {
-      // 直连路径在连接期完成单次 DNS 解析、IP 校验与 socket 固定，消除 TOCTOU rebinding 窗口。
+    if (usePinnedDns) {
+      // 无代理直连、NO_PROXY 绕过或单协议不匹配直连均在连接期单次解析并固定 IP，消除 TOCTOU rebinding 窗口。
       safeUrl = parseAndValidateUrlEntry(currentUrl).parsed;
       response = await fetchWithPinnedDns(safeUrl, init, deps.lookup ?? defaultDnsLookup);
     } else {
-      // 代理模式由代理侧完成最终出站解析，注入式 stub 由调用方控制；此处保留入口预检。
+      // 经代理出站由代理侧完成最终解析，注入式 stub 由调用方控制；此处保留入口预检。
       safeUrl = await assertSafePublicUrl(currentUrl, deps.lookup, init.signal ?? undefined);
       response = await deps.fetch(safeUrl.toString(), { ...init, redirect: "manual" });
     }

@@ -245,6 +245,11 @@ async function runDirectStdioSmoke() {
       assert.equal(result.isError, true, `expected isError=true for blocked URL ${url}`);
       const payload = parseToolPayload(result);
       assert.equal(
+        payload.degraded?.[0]?.provider,
+        "ssrf_guard",
+        `expected ssrf_guard for ${url}, got ${JSON.stringify(payload.degraded)}`,
+      );
+      assert.equal(
         payload.degraded?.[0]?.reason,
         "blocked_url",
         `expected blocked_url for ${url}, got ${JSON.stringify(payload.degraded)}`,
@@ -508,15 +513,40 @@ async function runProxyStdioSmoke(localServer) {
       `expected NO_PROXY=127.0.0.0/8 to bypass proxy, got targets=${JSON.stringify(proxyServer.getTargets())}`,
     );
 
-    // 3. 即使未设置 NO_PROXY，web_fetch 访问回环与云元数据地址也必须在本地 SSRF 入口拦截且零代理命中
+    // 3. 小写 http_proxy 回退同样生效
     proxyServer.resetTargets();
-    localServer.resetArticleHits();
     await withStdioClient(
       DIST_ENTRY,
       {
-        HTTP_PROXY: proxyServer.proxyUrl,
+        http_proxy: proxyServer.proxyUrl,
+        NO_PROXY: "127.0.0.0/8",
+        SEARXNG_BASE_URL: `http://${PUBLIC_SMOKE_HOST}`,
+        SEARCHMESH_SEARCH_ORDER: "searxng",
       },
       async (client) => {
+        const searchResult = await client.callTool({
+          name: "web_search",
+          arguments: { query: "lowercase proxy smoke", max_results: 1, mode: "fallback" },
+        });
+        assert.ok(!searchResult.isError, "lowercase http_proxy searxng search should succeed");
+        const payload = parseToolPayload(searchResult);
+        assert.deepEqual(payload.used_providers, ["searxng"]);
+      },
+    );
+    const lowercaseTargets = proxyServer.getTargets();
+    assert.ok(
+      lowercaseTargets.length > 0 && lowercaseTargets.some((t) => t.includes(PUBLIC_SMOKE_HOST)),
+      `expected lowercase http_proxy to forward ${PUBLIC_SMOKE_HOST}, got targets=${JSON.stringify(lowercaseTargets)}`,
+    );
+
+    // 4. 无论是否配置 NO_PROXY: 127.0.0.0/8，web_fetch 访问回环与云元数据地址都必须在本地 SSRF 入口拦截且零代理命中
+    for (const envOverrides of [
+      { HTTP_PROXY: proxyServer.proxyUrl },
+      { HTTP_PROXY: proxyServer.proxyUrl, NO_PROXY: "127.0.0.0/8" },
+    ]) {
+      proxyServer.resetTargets();
+      localServer.resetArticleHits();
+      await withStdioClient(DIST_ENTRY, envOverrides, async (client) => {
         const blockedUrls = [
           `${localServer.baseUrl}/article`,
           "http://169.254.169.254/latest/meta-data",
@@ -526,19 +556,24 @@ async function runProxyStdioSmoke(localServer) {
           assert.equal(result.isError, true, `expected isError=true for blocked URL ${url}`);
           const payload = parseToolPayload(result);
           assert.equal(
+            payload.degraded?.[0]?.provider,
+            "ssrf_guard",
+            `expected ssrf_guard for ${url}, got ${JSON.stringify(payload.degraded)}`,
+          );
+          assert.equal(
             payload.degraded?.[0]?.reason,
             "blocked_url",
             `expected blocked_url for ${url}, got ${JSON.stringify(payload.degraded)}`,
           );
         }
-      },
-    );
-    assert.deepEqual(
-      proxyServer.getTargets(),
-      [],
-      `SSRF-blocked URLs must not touch proxy, got targets=${JSON.stringify(proxyServer.getTargets())}`,
-    );
-    assert.equal(localServer.getArticleHits(), 0, "SSRF-blocked loopback fetch must not hit localServer");
+      });
+      assert.deepEqual(
+        proxyServer.getTargets(),
+        [],
+        `SSRF-blocked URLs must not touch proxy (${JSON.stringify(envOverrides)}), got targets=${JSON.stringify(proxyServer.getTargets())}`,
+      );
+      assert.equal(localServer.getArticleHits(), 0, "SSRF-blocked loopback fetch must not hit localServer");
+    }
   } finally {
     await proxyServer.close();
   }

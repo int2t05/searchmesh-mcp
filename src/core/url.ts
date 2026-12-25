@@ -17,7 +17,7 @@ export function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
-function normalizeDomainPattern(raw: string): string | undefined {
+export function normalizeDomainPattern(raw: string): string | undefined {
   const trimmed = raw.trim().toLowerCase();
   if (trimmed.length === 0) {
     return undefined;

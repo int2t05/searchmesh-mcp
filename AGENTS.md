@@ -1,6 +1,6 @@
 # AGENTS.md — searchmesh-mcp
 
-> 统一 Search + Fetch 的多引擎聚合 MCP 服务（TypeScript ESM + Node ≥ 20，免费/付费混编、报错回退、RRF 融合与插件化 Provider 协议）。
+> 统一 Search + Fetch 的多引擎聚合 MCP 服务（TypeScript ESM + Node ≥ 20.19.0，免费/付费混编、报错回退、RRF 融合与插件化 Provider 协议）。
 
 ## 按风险选流程（各档均遵守合入门禁）
 

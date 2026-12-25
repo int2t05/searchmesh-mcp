@@ -39,8 +39,9 @@ export class JinaFetchProvider implements FetchProvider {
       Accept: "application/json",
       "User-Agent": DEFAULT_USER_AGENT,
     };
-    if (ctx.config.jinaApiKey) {
-      headers["Authorization"] = `Bearer ${ctx.config.jinaApiKey}`;
+    const apiKey = ctx.config.jinaApiKey?.trim();
+    if (apiKey) {
+      headers["Authorization"] = `Bearer ${apiKey}`;
     }
 
     const response = await ctx.fetch(`${JINA_READER_PREFIX}${input.url}`, {

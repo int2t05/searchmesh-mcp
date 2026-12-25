@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { stripJsComments } from "./lib/strip-js-comments.mjs";
 
 const ROOT = process.cwd();
 const EXPECTED_TOOLS = ["web_search", "web_fetch", "providers_status"];
@@ -55,51 +56,6 @@ function walkJsFiles(dir) {
     }
   }
   return files;
-}
-
-function stripJsComments(source) {
-  let out = "";
-  let i = 0;
-  const len = source.length;
-  while (i < len) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && source[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
-        if (source[i] === "\n") out += "\n";
-        i += 1;
-      }
-      i += 2;
-      out += " ";
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      const quote = ch;
-      out += ch;
-      i += 1;
-      while (i < len) {
-        const c = source[i];
-        out += c;
-        i += 1;
-        if (c === "\\" && i < len) {
-          out += source[i];
-          i += 1;
-          continue;
-        }
-        if (c === quote) break;
-      }
-      continue;
-    }
-    out += ch;
-    i += 1;
-  }
-  return out;
 }
 
 function toBarePackageName(specifier) {

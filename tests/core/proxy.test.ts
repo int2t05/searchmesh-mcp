@@ -1,7 +1,13 @@
 import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { createProxyFetch, shouldBypassProxy } from "../../src/core/proxy.js";
+import {
+  getProxyConfigForFetch,
+  createProxyFetch,
+  shouldBypassProxy,
+  shouldUseProxyForUrl,
+} from "../../src/core/proxy.js";
+import { splitIpv6ZoneId } from "../../src/core/ip.js";
 
 function listen(server: http.Server): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -75,6 +81,46 @@ describe("shouldBypassProxy", () => {
     expect(shouldBypassProxy("http://[::1]/", "[::1]/129, [::1]bad, [::1, [::1]:abc, ::2")).toBe(
       false,
     );
+  });
+
+  it("安全处理 NO_PROXY IPv6 zone id（不抛 RangeError 且不跨接口误匹配）", () => {
+    expect(shouldBypassProxy("http://[fe80::1]/", "fe80::%eth0")).toBe(false);
+    expect(shouldBypassProxy("http://[fe80::1]/", "fe80::%eth0/64")).toBe(false);
+    expect(shouldBypassProxy("http://[fe80::1]/", "fe80::1%wlan0")).toBe(false);
+    expect(shouldBypassProxy("http://[fe80::1]/", "[fe80::1%eth0]:80")).toBe(false);
+    expect(shouldBypassProxy("http://[fe80::1]/", "fe80::1%")).toBe(false);
+    expect(shouldBypassProxy("http://[fe80::1]/", "fe80::1%eth0, fe80::/10")).toBe(true);
+    // Node WHATWG URL 不接受 IPv6 zone id，非法 URL 保守返回 false。
+    expect(shouldBypassProxy("http://[fe80::1%eth0]/", "fe80::1%eth0")).toBe(false);
+
+    expect(splitIpv6ZoneId("fe80::1%eth0")).toEqual({ address: "fe80::1", zone: "eth0" });
+    expect(splitIpv6ZoneId("fe80::1")).toEqual({ address: "fe80::1" });
+    expect(splitIpv6ZoneId("fe80::1%")).toBeUndefined();
+    expect(splitIpv6ZoneId("%eth0")).toBeUndefined();
+    expect(splitIpv6ZoneId("fe80::1%a%b")).toBeUndefined();
+  });
+
+  it("防止域名后缀误命中 IPv4 字面量，同时保留精确 IPv4 与端口匹配", () => {
+    expect(shouldBypassProxy("http://127.0.0.1/", ".1")).toBe(false);
+    expect(shouldBypassProxy("http://127.0.0.1/", "1")).toBe(false);
+    expect(shouldBypassProxy("http://127.0.0.1/", ".0.1")).toBe(false);
+    expect(shouldBypassProxy("http://192.168.1.1/", ".1")).toBe(false);
+    expect(shouldBypassProxy("http://1.2.3.4/", ".4")).toBe(false);
+    expect(shouldBypassProxy("http://127.0.0.1/", "127.0.0.1")).toBe(true);
+    expect(shouldBypassProxy("http://127.0.0.1:8080/", "127.0.0.1:8080")).toBe(true);
+    expect(shouldBypassProxy("http://127.0.0.1:9090/", "127.0.0.1:8080")).toBe(false);
+  });
+
+  it("shouldUseProxyForUrl 按协议与 NO_PROXY 判定是否走代理", () => {
+    expect(shouldUseProxyForUrl("https://example.com/", { httpsProxy: "http://127.0.0.1:8080" })).toBe(true);
+    expect(shouldUseProxyForUrl("http://example.com/", { httpsProxy: "http://127.0.0.1:8080" })).toBe(false);
+    expect(
+      shouldUseProxyForUrl("http://127.0.0.1:8080/", {
+        httpProxy: "http://127.0.0.1:8080",
+        noProxy: "127.0.0.0/8",
+      }),
+    ).toBe(false);
+    expect(shouldUseProxyForUrl("not-a-url", { httpProxy: "http://127.0.0.1:8080" })).toBe(false);
   });
 });
 
@@ -191,6 +237,8 @@ describe("createProxyFetch", () => {
       });
     } finally {
       await proxied.close();
+      // close() 必须幂等，重复调用不抛 ClientDestroyedError。
+      await proxied.close();
     }
 
     expect(proxyRequests.length).toBeGreaterThanOrEqual(1);
@@ -229,6 +277,10 @@ describe("createProxyFetch", () => {
     const client = createProxyFetch({
       httpsProxy: "http://127.0.0.1:1",
     });
+    expect(getProxyConfigForFetch(globalThis.fetch)).toBeUndefined();
+    expect(getProxyConfigForFetch(client.fetch)).toEqual({
+      httpsProxy: "http://127.0.0.1:1",
+    });
     try {
       const res = await client.fetch(`http://127.0.0.1:${targetPort}/no-http-proxy`);
       expect(await res.text()).toBe("ok");
@@ -237,5 +289,181 @@ describe("createProxyFetch", () => {
       await client.close();
     }
     expect(targetHits).toBe(1);
+  });
+
+  it("保留 Blob/FormData 自动生成的 Content-Type，且不覆盖显式请求头", async () => {
+    const received: Array<{ path?: string; contentType?: string; body: string }> = [];
+    const targetServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const entry: { path?: string; contentType?: string; body: string } = {
+          body: Buffer.concat(chunks).toString("utf8"),
+        };
+        if (req.url !== undefined) {
+          entry.path = req.url;
+        }
+        if (typeof req.headers["content-type"] === "string") {
+          entry.contentType = req.headers["content-type"];
+        }
+        received.push(entry);
+        res.writeHead(200);
+        res.end("ok");
+      });
+    });
+    servers.push(targetServer);
+    const targetPort = await listen(targetServer);
+
+    const client = createProxyFetch({
+      httpsProxy: "http://127.0.0.1:1",
+    });
+    try {
+      const form = new FormData();
+      form.append("field", "value-1");
+      await client.fetch(`http://127.0.0.1:${targetPort}/form`, {
+        method: "POST",
+        body: form,
+      });
+
+      await client.fetch(`http://127.0.0.1:${targetPort}/blob`, {
+        method: "POST",
+        body: new Blob(["blob-data"], { type: "text/custom" }),
+      });
+
+      await client.fetch(`http://127.0.0.1:${targetPort}/explicit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/override" },
+        body: new Blob(["override-data"], { type: "text/custom" }),
+      });
+
+      // 空 Blob 同样正常序列化且不丢失 Content-Type。
+      await client.fetch(`http://127.0.0.1:${targetPort}/empty-blob`, {
+        method: "POST",
+        body: new Blob([], { type: "application/octet-stream" }),
+      });
+    } finally {
+      await client.close();
+    }
+
+    expect(received[0]?.contentType).toMatch(/^multipart\/form-data;\s*boundary=/);
+    expect(received[0]?.body).toContain("value-1");
+    expect(received[1]?.contentType).toBe("text/custom");
+    expect(received[1]?.body).toBe("blob-data");
+    expect(received[2]?.contentType).toBe("application/override");
+    expect(received[2]?.body).toBe("override-data");
+    expect(received[3]?.contentType).toBe("application/octet-stream");
+    expect(received[3]?.body).toBe("");
+  });
+
+  it("挂起或已取消的 ReadableStream 请求体在 abort 时立刻取消流并抛错", async () => {
+    const client = createProxyFetch({
+      httpsProxy: "http://127.0.0.1:1",
+    });
+    try {
+      let preCancelled = false;
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const preStream = new ReadableStream<Uint8Array>({
+        cancel() {
+          preCancelled = true;
+        },
+      });
+      await expect(
+        client.fetch("http://127.0.0.1:1/pre", {
+          method: "POST",
+          body: preStream,
+          signal: preAborted.signal,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      expect(preCancelled).toBe(true);
+
+      let midCancelled = false;
+      const midAbort = new AbortController();
+      const hangingStream = new ReadableStream<Uint8Array>({
+        start() {
+          // 保持挂起，等待 abort 触发取消。
+        },
+        cancel() {
+          midCancelled = true;
+        },
+      });
+      const pending = client.fetch("http://127.0.0.1:1/mid", {
+        method: "POST",
+        body: hangingStream,
+        signal: midAbort.signal,
+      });
+      await Promise.resolve();
+      midAbort.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      expect(midCancelled).toBe(true);
+
+      // cancel()/read() 抛错时仍以 AbortError/原错误收敛，不触发未捕获拒绝。
+      const rejectPreAborted = new AbortController();
+      rejectPreAborted.abort();
+      const rejectPreStream = new ReadableStream<Uint8Array>({
+        cancel() {
+          return Promise.reject(new Error("pre cancel failure"));
+        },
+      });
+      await expect(
+        client.fetch("http://127.0.0.1:1/pre-reject", {
+          method: "POST",
+          body: rejectPreStream,
+          signal: rejectPreAborted.signal,
+        }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+
+      const rejectMidAbort = new AbortController();
+      const rejectMidStream = new ReadableStream<Uint8Array>({
+        cancel() {
+          return Promise.reject(new Error("mid cancel failure"));
+        },
+      });
+      const pendingMidReject = client.fetch("http://127.0.0.1:1/mid-reject", {
+        method: "POST",
+        body: rejectMidStream,
+        signal: rejectMidAbort.signal,
+      });
+      await Promise.resolve();
+      rejectMidAbort.abort();
+      await expect(pendingMidReject).rejects.toMatchObject({ name: "AbortError" });
+
+      const failingReadStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error("stream read boom"));
+        },
+      });
+      await expect(
+        client.fetch("http://127.0.0.1:1/read-fail", {
+          method: "POST",
+          body: failingReadStream,
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toThrow("stream read boom");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("httpsProxy 分支向 HTTPS 代理发起 CONNECT 隧道请求", async () => {
+    const connectTargets: string[] = [];
+    const proxyServer = http.createServer();
+    proxyServer.on("connect", (req, clientSocket) => {
+      connectTargets.push(req.url ?? "");
+      clientSocket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    });
+    servers.push(proxyServer);
+    const proxyPort = await listen(proxyServer);
+
+    const proxied = createProxyFetch({
+      httpsProxy: `http://127.0.0.1:${proxyPort}`,
+    });
+    try {
+      await expect(proxied.fetch("https://example.invalid:8443/tunnel")).rejects.toThrow();
+    } finally {
+      await proxied.close();
+    }
+
+    expect(connectTargets).toEqual(["example.invalid:8443"]);
   });
 });

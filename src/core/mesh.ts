@@ -296,6 +296,12 @@ export class SearchMesh {
       const { signal, dispose } = this.withTimeoutSignal(parentSignal);
       try {
         const result = await provider.fetch(providerInput, this.createProviderContext(signal));
+        if (parentSignal?.aborted) {
+          // 外部取消优先于晚到结果：释放可能占用的 half_open 探针，不返回结果也不写缓存。
+          this.breaker.recordSuccess(provider.id);
+          appendCallerAborted(degraded);
+          return emptyFetchOutput(input.url, degraded);
+        }
         if (result.content.trim().length === 0) {
           this.breaker.recordSuccess(provider.id);
           degraded.push({ provider: provider.id, reason: "empty_results" });
@@ -384,6 +390,10 @@ export class SearchMesh {
       }
 
       const outcome = await this.invokeSearchProvider(provider, index, input, parentSignal);
+      if (parentSignal?.aborted) {
+        appendCallerAborted(degraded);
+        return { results: [], usedProviders: [], degraded, cacheHit: false };
+      }
       if (outcome.ok) {
         const sliced = outcome.items.slice(0, input.maxResults);
         return {
@@ -413,15 +423,10 @@ export class SearchMesh {
 
     while (successful.length < targetCount) {
       if (parentSignal?.aborted) {
-        appendCallerAborted(degraded);
-        if (inFlight.size > 0) {
-          await Promise.allSettled(inFlight);
-        }
         break;
       }
       while (inFlight.size + successful.length < targetCount && nextIndex < candidates.length) {
         if (parentSignal?.aborted) {
-          appendCallerAborted(degraded);
           break;
         }
         const currentIndex = nextIndex;
@@ -453,15 +458,18 @@ export class SearchMesh {
         inFlight.add(task);
       }
 
-      if (inFlight.size === 0) {
+      if (parentSignal?.aborted || inFlight.size === 0) {
         break;
       }
       await Promise.race(inFlight);
     }
 
     if (parentSignal?.aborted) {
-      // 即使慢 Provider 忽略 abort 并晚到 resolve（甚至凑满 targetCount），也不得返回结果或写缓存。
+      // 即使慢 Provider 忽略 abort 并晚到 resolve（甚至凑满 targetCount），也不得返回结果或写缓存，并等待在途任务收敛。
       appendCallerAborted(degraded);
+      if (inFlight.size > 0) {
+        await Promise.allSettled(inFlight);
+      }
       return { results: [], usedProviders: [], degraded, cacheHit: false };
     }
 

@@ -1,6 +1,7 @@
 // 确定性规范检查：校验 Markdown 相对死链、已退役标识与 doc/impl 双向一致性（随 verify 必跑）
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { stripJsComments } from "./lib/strip-js-comments.mjs";
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage"]);
@@ -83,128 +84,34 @@ function stripInlineCode(content) {
       while (i + tickCount < len && content[i + tickCount] === "`") {
         tickCount += 1;
       }
-      const closer = "`".repeat(tickCount);
-      const end = content.indexOf(closer, i + tickCount);
+      // 按 CommonMark 规范，仅匹配长度完全相等的连续反引号闭合符。
+      let search = i + tickCount;
+      let end = -1;
+      while (search < len) {
+        if (content[search] === "`") {
+          let runLen = 0;
+          while (search + runLen < len && content[search + runLen] === "`") {
+            runLen += 1;
+          }
+          if (runLen === tickCount) {
+            end = search;
+            break;
+          }
+          search += runLen;
+          continue;
+        }
+        search += 1;
+      }
       if (end !== -1) {
         out += " ";
         i = end + tickCount;
         continue;
       }
-      out += closer;
+      out += "`".repeat(tickCount);
       i += tickCount;
       continue;
     }
     out += content[i];
-    i += 1;
-  }
-
-  return out;
-}
-
-// 剥离 JS/TS 单行与块注释，同时保留单/双引号与模板字符串字面量（含 ${...} 嵌套）。
-function stripJsComments(source) {
-  let out = "";
-  let i = 0;
-  const len = source.length;
-  const templateBraceStack = [];
-
-  while (i < len) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < len && source[i] !== "\n") {
-        i += 1;
-      }
-      continue;
-    }
-
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < len && !(source[i] === "*" && source[i + 1] === "/")) {
-        if (source[i] === "\n") out += "\n";
-        i += 1;
-      }
-      i += 2;
-      out += " ";
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out += ch;
-      i += 1;
-      while (i < len) {
-        const c = source[i];
-        out += c;
-        i += 1;
-        if (c === "\\" && i < len) {
-          out += source[i];
-          i += 1;
-          continue;
-        }
-        if (c === quote) break;
-      }
-      continue;
-    }
-
-    if (ch === "`") {
-      out += ch;
-      i += 1;
-      while (i < len) {
-        const c = source[i];
-        out += c;
-        i += 1;
-        if (c === "\\" && i < len) {
-          out += source[i];
-          i += 1;
-          continue;
-        }
-        if (c === "$" && source[i] === "{") {
-          out += "{";
-          i += 1;
-          templateBraceStack.push(1);
-          break;
-        }
-        if (c === "`") break;
-      }
-      continue;
-    }
-
-    if (templateBraceStack.length > 0) {
-      if (ch === "{") {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-      } else if (ch === "}") {
-        templateBraceStack[templateBraceStack.length - 1] -= 1;
-        if (templateBraceStack[templateBraceStack.length - 1] === 0) {
-          templateBraceStack.pop();
-          out += ch;
-          i += 1;
-          // 退出插值后继续扫描外层模板字符串剩余部分。
-          while (i < len) {
-            const c = source[i];
-            out += c;
-            i += 1;
-            if (c === "\\" && i < len) {
-              out += source[i];
-              i += 1;
-              continue;
-            }
-            if (c === "$" && source[i] === "{") {
-              out += "{";
-              i += 1;
-              templateBraceStack.push(1);
-              break;
-            }
-            if (c === "`") break;
-          }
-          continue;
-        }
-      }
-    }
-
-    out += ch;
     i += 1;
   }
 
