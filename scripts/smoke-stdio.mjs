@@ -588,6 +588,10 @@ async function runLocalHttpSmoke(localServer) {
     {
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
+      // 阻断外网回退到 duckduckgo，确保空结果断言在直连外网的 CI 上仍保持纯离线确定性。
+      HTTP_PROXY: "http://127.0.0.1:1",
+      HTTPS_PROXY: "http://127.0.0.1:1",
+      NO_PROXY: "127.0.0.1,localhost",
     },
     async (client) => {
       const searchResult = await client.callTool({
