@@ -14,7 +14,9 @@ import {
   FRESHNESS_VALUES,
   type Clock,
   type DegradationEntry,
+  type FetchInput,
   type FetchLike,
+  type ProviderOptionsMap,
   type SearchInput,
 } from "./core/types.js";
 import { createDefaultRegistry } from "./providers/index.js";
@@ -81,6 +83,46 @@ const PROVIDERS_STATUS_INPUT_SCHEMA = {
   kind: z.enum(["search", "fetch"]).optional().describe("Optional provider kind filter."),
 };
 
+const PROVIDERS_FIELD_SCHEMA = z
+  .array(z.string().trim().min(1))
+  .min(1)
+  .optional()
+  .describe(
+    "Optional ordered list of provider IDs to restrict routing to (trimmed, lowercased, deduplicated). Unknown IDs fail validation.",
+  );
+
+function buildProviderOptionsInputSchema(
+  schemas: Record<string, z.ZodType<Record<string, unknown>>>,
+) {
+  const shape: Record<string, z.ZodType<Record<string, unknown> | undefined>> = {};
+  for (const [id, schema] of Object.entries(schemas)) {
+    shape[id] = schema.optional();
+  }
+  return z
+    .object(shape)
+    .strict()
+    .optional()
+    .describe(
+      "Optional per-provider options namespaced by provider ID. Unknown provider IDs or option keys are rejected.",
+    );
+}
+
+function extractProviderOptions(
+  raw: Record<string, Record<string, unknown> | undefined> | undefined,
+): ProviderOptionsMap | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const entries: ProviderOptionsMap = {};
+  for (const key of Object.keys(raw)) {
+    const value = raw[key];
+    if (value !== undefined) {
+      entries[key] = value;
+    }
+  }
+  return Object.keys(entries).length > 0 ? entries : undefined;
+}
+
 function formatDegraded(entries: readonly DegradationEntry[]) {
   return entries.map((entry) => ({
     provider: entry.provider,
@@ -146,8 +188,12 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
     "web_search",
     {
       description:
-        "Search the web across configured providers with fallback routing, optional RRF fusion, and free-only mode.",
-      inputSchema: WEB_SEARCH_INPUT_SCHEMA,
+        "Search the web across configured providers with fallback routing, optional RRF fusion, free-only mode, provider scoping, and namespaced provider options.",
+      inputSchema: {
+        ...WEB_SEARCH_INPUT_SCHEMA,
+        providers: PROVIDERS_FIELD_SCHEMA,
+        provider_options: buildProviderOptionsInputSchema(mesh.getProviderOptionSchemas("search")),
+      },
     },
     async (args, extra) => {
       try {
@@ -165,6 +211,13 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
         if (args.exclude_domains !== undefined) {
           input.excludeDomains = args.exclude_domains;
         }
+        if (args.providers !== undefined) {
+          input.providers = args.providers;
+        }
+        const providerOptions = extractProviderOptions(args.provider_options);
+        if (providerOptions !== undefined) {
+          input.providerOptions = providerOptions;
+        }
 
         const output = await mesh.search(input, extra.signal);
         const payload = {
@@ -179,6 +232,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
           used_providers: output.usedProviders,
           degraded: formatDegraded(output.degraded),
           cache_hit: output.cacheHit,
+          ...(output.providerExtras !== undefined ? { provider_extras: output.providerExtras } : {}),
         };
         return toJsonResult(payload, output.usedProviders.length === 0);
       } catch (err) {
@@ -191,20 +245,30 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
     "web_fetch",
     {
       description:
-        "Fetch and extract readable content from a public HTTP/HTTPS URL with SSRF protection and provider fallback.",
-      inputSchema: WEB_FETCH_INPUT_SCHEMA,
+        "Fetch and extract readable content from a public HTTP/HTTPS URL with SSRF protection, provider fallback, provider scoping, and namespaced provider options.",
+      inputSchema: {
+        ...WEB_FETCH_INPUT_SCHEMA,
+        providers: PROVIDERS_FIELD_SCHEMA,
+        provider_options: buildProviderOptionsInputSchema(mesh.getProviderOptionSchemas("fetch")),
+      },
     },
     async (args, extra) => {
       try {
-        const output = await mesh.fetch(
-          {
-            url: args.url,
-            format: args.format,
-            maxChars: args.max_chars,
-            mode: args.mode,
-          },
-          extra.signal,
-        );
+        const input: FetchInput = {
+          url: args.url,
+          format: args.format,
+          maxChars: args.max_chars,
+          mode: args.mode,
+        };
+        if (args.providers !== undefined) {
+          input.providers = args.providers;
+        }
+        const providerOptions = extractProviderOptions(args.provider_options);
+        if (providerOptions !== undefined) {
+          input.providerOptions = providerOptions;
+        }
+
+        const output = await mesh.fetch(input, extra.signal);
         const payload = {
           url: output.url,
           final_url: output.finalUrl,
@@ -214,6 +278,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
           used_providers: output.usedProviders,
           degraded: formatDegraded(output.degraded),
           cache_hit: output.cacheHit,
+          ...(output.providerExtras !== undefined ? { provider_extras: output.providerExtras } : {}),
         };
         return toJsonResult(payload, output.usedProviders.length === 0);
       } catch (err) {
@@ -226,7 +291,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
     "providers_status",
     {
       description:
-        "List configured search and fetch providers with priority order, cost tier, availability, circuit state, and rate limit.",
+        "List configured search and fetch providers with priority order, cost tier, availability, circuit state, rate limit, and optional capabilities summary.",
       inputSchema: PROVIDERS_STATUS_INPUT_SCHEMA,
     },
     (args) => {
@@ -242,6 +307,7 @@ export function createMcpServer(mesh: SearchMesh): McpServer {
             circuit_state: status.circuitState,
             rate_limit_qps: status.rateLimitQps,
             priority: status.priority,
+            ...(status.capabilities !== undefined ? { capabilities: status.capabilities } : {}),
           })),
         };
         return toJsonResult(payload, false);

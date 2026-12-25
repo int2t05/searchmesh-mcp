@@ -4,6 +4,8 @@
 import { FRESHNESS_VALUES, type Freshness } from "../../core/types.js";
 import { normalizeDomainPattern } from "../../core/url.js";
 
+export { truncateText } from "../../core/extras.js";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VALID_FRESHNESS: ReadonlySet<string> = new Set(FRESHNESS_VALUES);
 const SAFE_DOMAIN_PATTERN =
@@ -15,6 +17,59 @@ const FRESHNESS_DAYS: Readonly<Record<Freshness, number>> = {
   month: 30,
   year: 365,
 };
+
+export const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_DATETIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-](\d{2}):(\d{2}))?$/;
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+export function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_PATTERN.test(value)) {
+    return false;
+  }
+  const [year, month, day] = value.split("-");
+  return isValidCalendarDate(Number(year), Number(month), Number(day));
+}
+
+export function isValidIsoDateOrDateTime(value: string): boolean {
+  if (isValidIsoDate(value)) {
+    return true;
+  }
+  const match = ISO_DATETIME_PATTERN.exec(value);
+  if (match === null) {
+    return false;
+  }
+  if (!isValidCalendarDate(Number(match[1]), Number(match[2]), Number(match[3]))) {
+    return false;
+  }
+  if (Number(match[4]) > 23 || Number(match[5]) > 59 || Number(match[6]) > 59) {
+    return false;
+  }
+  if (match[8] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+export function readNonEmptyString(
+  obj: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = obj[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
 export function clampInt(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) {
@@ -28,16 +83,6 @@ export function normalizeLimit(value: number, fallback = 5): number {
     return fallback;
   }
   return Math.max(1, Math.trunc(value));
-}
-
-export function truncateText(text: string, maxChars: number): string {
-  if (maxChars <= 0) {
-    return "";
-  }
-  if (text.length <= maxChars) {
-    return text;
-  }
-  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
 }
 
 export function normalizeFreshness(freshness: Freshness | undefined): Freshness | undefined {

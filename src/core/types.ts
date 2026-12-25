@@ -1,8 +1,19 @@
 /**
  * searchmesh-mcp 核心领域契约类型与默认常量。
  */
+import type { z } from "zod";
 
 export type ProviderKind = "search" | "fetch";
+
+export type ProviderOptionsMap = Record<string, Record<string, unknown>>;
+
+export type ProviderExtrasMap = Record<string, Record<string, unknown>>;
+
+export interface ProviderCapabilities {
+  readonly options?: readonly string[];
+  readonly extras?: readonly string[];
+  readonly defaults?: readonly string[];
+}
 
 export type CostTier = "free_key" | "free_keyless" | "pay_per_use";
 
@@ -77,6 +88,7 @@ export interface ProviderSearchInput {
   freshness?: Freshness;
   includeDomains?: string[];
   excludeDomains?: string[];
+  options?: Record<string, unknown>;
 }
 
 export interface ProviderSearchItem {
@@ -87,21 +99,32 @@ export interface ProviderSearchItem {
   publishedAt?: string;
 }
 
+export interface ProviderSearchBatchResult {
+  items: ProviderSearchItem[];
+  extras?: Record<string, unknown>;
+}
+
 export type SearchResultItem = ProviderSearchItem & { provider: string };
 
-export type SearchInput = ProviderSearchInput & { mode: RouteMode };
+export type SearchInput = ProviderSearchInput & {
+  mode: RouteMode;
+  providers?: string[];
+  providerOptions?: ProviderOptionsMap;
+};
 
 export interface SearchOutput {
   results: SearchResultItem[];
   usedProviders: string[];
   degraded: DegradationEntry[];
   cacheHit: boolean;
+  providerExtras?: ProviderExtrasMap;
 }
 
 export interface ProviderFetchInput {
   url: string;
   format: "markdown" | "text";
   maxChars: number;
+  options?: Record<string, unknown>;
 }
 
 export interface ProviderFetchResult {
@@ -109,9 +132,14 @@ export interface ProviderFetchResult {
   finalUrl: string;
   title: string;
   content: string;
+  extras?: Record<string, unknown>;
 }
 
-export type FetchInput = ProviderFetchInput & { mode: FetchRouteMode };
+export type FetchInput = ProviderFetchInput & {
+  mode: FetchRouteMode;
+  providers?: string[];
+  providerOptions?: ProviderOptionsMap;
+};
 
 export interface FetchOutput {
   url: string;
@@ -122,6 +150,7 @@ export interface FetchOutput {
   usedProviders: string[];
   degraded: DegradationEntry[];
   cacheHit: boolean;
+  providerExtras?: ProviderExtrasMap;
 }
 
 export interface ProviderStatus {
@@ -133,6 +162,7 @@ export interface ProviderStatus {
   circuitState: CircuitState;
   rateLimitQps: number;
   priority: number;
+  capabilities?: ProviderCapabilities;
 }
 
 export interface SearchProvider {
@@ -140,9 +170,16 @@ export interface SearchProvider {
   readonly kind: "search";
   readonly costTier: CostTier;
   readonly defaultRateLimitQps: number;
+  readonly optionsSchema?: z.ZodType<Record<string, unknown>>;
+  readonly capabilities?: ProviderCapabilities;
+  readonly maxExtrasBytes?: number;
   getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
   search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]>;
+  searchWithExtras?(
+    input: ProviderSearchInput,
+    ctx: ProviderContext,
+  ): Promise<ProviderSearchBatchResult>;
 }
 
 export interface FetchProvider {
@@ -150,6 +187,9 @@ export interface FetchProvider {
   readonly kind: "fetch";
   readonly costTier: CostTier;
   readonly defaultRateLimitQps: number;
+  readonly optionsSchema?: z.ZodType<Record<string, unknown>>;
+  readonly capabilities?: ProviderCapabilities;
+  readonly maxExtrasBytes?: number;
   getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
   fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult>;

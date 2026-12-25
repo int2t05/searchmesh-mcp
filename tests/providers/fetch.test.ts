@@ -140,6 +140,12 @@ describe("FirecrawlFetchProvider", () => {
       finalUrl: "https://example.com/post-canonical",
       title: "Example Post",
       content: "# Hello\n\nRead [docs](https://example.com/docs) with **bold** `code_var`.",
+      extras: {
+        metadata: {
+          title: "Example Post",
+          source_url: "https://example.com/post-canonical",
+        },
+      },
     });
 
     const textResult = await provider.fetch(
