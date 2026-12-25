@@ -414,7 +414,7 @@ async function runLocalHttpSmoke(localServer) {
   );
   assert.ok(bigOut.degraded[0]?.detail?.includes("exceeds limit"), `unexpected detail: ${bigOut.degraded[0]?.detail}`);
 
-  // 2d. /article 真实 Readability + linkedom + domutils@4.1.2 + turndown 验证
+  // 2d. /article 真实 Readability + linkedom + domutils + turndown 验证
   const fetchMesh = createSearchMesh({
     env: {
       SEARCHMESH_FETCH_ORDER: "readability",

@@ -10,7 +10,7 @@
 
 ## Evidence
 
-- [ ] `npm run verify`（含 `check:docs`、零警告 lint、类型检查、测试、构建）全绿
+- [ ] `npm run verify`（含 `check:docs`、零警告类型感知 lint、类型检查、覆盖率测试、构建、`test:stdio`、`test:pack`）与 `npm run check:audit` 全绿
 - [ ] CI 全绿
 - [ ] MCP `stdio` 真实调用验证输出（无 UI 变更时）或无头冒烟逐图验收（有 UI 变更时）
 

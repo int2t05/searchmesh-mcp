@@ -37,7 +37,7 @@
 
 ## 验证坑位、合入门禁与清理
 
-- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → 零警告 `lint` → `typecheck` → `test` → `build`）。当前为无 GUI 的 MCP 服务；若新增 CLI/Web 调试面，须补隔离无头多场景冒烟并逐张 `read_file` 验收全部 `*.png` 截图（结论写入 PR）。
+- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。当前为无 GUI 的 MCP 服务；若新增 CLI/Web 调试面，须补隔离无头多场景冒烟并逐张 `read_file` 验收全部 `*.png` 截图（结论写入 PR）。
 - **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 软链。否则验证前可临时 `ln -s <主仓>/node_modules node_modules`，结束立即 `rm node_modules`（禁止用 `rm -rf`）。
 - **自动合入门禁（全过即自动 squash 合入并清理，任一不满足贴 `needs-human`）**：
   1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI 全绿；

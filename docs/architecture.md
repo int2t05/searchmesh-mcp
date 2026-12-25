@@ -82,7 +82,7 @@ flowchart LR
 
 - **核心测试 Seam**：`SearchMesh` 模块接受注入的 `ProviderRegistry`、时钟函数 `now()` 与 HTTP `fetch` 实现。单测穿过该窄接口验证：回退链顺序、空结果/报错/超时降级、熔断开启与半开恢复、滑动窗口限流、LRU 缓存命中、`fuse` 并发补位 + URL 归一化去重 + RRF 排序、SSRF 拦截与重定向二次校验、密钥脱敏。
 - **适配器契约测试**：各 Provider 使用注入的 stub `fetch` 校验请求路径/鉴权头、非 2xx 错误映射、超时取消与响应体窄化，避免测试依赖真实外网或消耗 Key。
-- **真实 `stdio` 冒烟**：MCP Server 接线完成后，通过子进程拉起 `dist/index.js` 发送真实 MCP `initialize` / `tools/list` / `tools/call`（`providers_status`）验证协议闭环。
+- **真实 `stdio` 冒烟**：通过 `npm run test:stdio` 拉起构建后的 `dist/index.js`（含软链入口与本地 HTTP 集成场景），发送真实 MCP `initialize` / `tools/list` / `tools/call`（`providers_status` 等）验证协议闭环，并通过 `npm run test:pack` 校验发布包白名单与独立启动。
 
 ## Out of Scope（v1）
 

@@ -55,17 +55,17 @@
 
 ## 代理环境
 
-在 Node 22+ / 24 下若通过 `HTTP_PROXY` / `HTTPS_PROXY` 走代理访问上游，需显式传入 `NODE_USE_ENV_PROXY=1`；Node 20 默认不识别环境变量代理配置。
+在 Node 22.21+ / 24.0+ 下若通过 `HTTP_PROXY` / `HTTPS_PROXY` 走代理访问上游，需显式传入 `NODE_USE_ENV_PROXY=1`（Node 20 无原生 env proxy 支持）。注意启用代理时，本地 `readability` 的 DNS 校验仅覆盖本机解析结果，实际出站连接解析由代理侧完成。
 
 ## 本地开发与门禁
 
 ```bash
 npm install
 npm run verify
-npm audit --audit-level=high
+npm run check:audit
 ```
 
-`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`、`test`（含覆盖率）、`build`（并赋予 `dist/index.js` 可执行权限）、`stdio` 冒烟与打包校验；另有 `npm audit --audit-level=high` 用于依赖漏洞审计。
+`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/` 与 `tests/`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio` 与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
 
 ## 协作文档
 
