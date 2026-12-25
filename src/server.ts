@@ -6,13 +6,20 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { loadConfig } from "./core/config.js";
 import { SearchMesh, type SearchMeshOptions } from "./core/mesh.js";
+import { PACKAGE_NAME, PACKAGE_VERSION } from "./core/meta.js";
+import { createProxyFetch } from "./core/proxy.js";
 import type { ProviderRegistry } from "./core/registry.js";
 import { assertSafePublicUrl, type DnsLookupFn } from "./core/ssrf.js";
-import type { Clock, DegradationEntry, FetchLike, SearchInput } from "./core/types.js";
+import {
+  FRESHNESS_VALUES,
+  type Clock,
+  type DegradationEntry,
+  type FetchLike,
+  type SearchInput,
+} from "./core/types.js";
 import { createDefaultRegistry } from "./providers/index.js";
 
-export const PACKAGE_NAME = "searchmesh-mcp";
-const SERVER_VERSION = "0.1.0";
+export { PACKAGE_NAME };
 
 export interface CreateSearchMeshOptions {
   env?: NodeJS.ProcessEnv;
@@ -38,7 +45,7 @@ const WEB_SEARCH_INPUT_SCHEMA = {
       "Routing mode: fallback (serial priority), fuse (parallel RRF merge), or free (exclude pay_per_use providers).",
     ),
   freshness: z
-    .enum(["day", "week", "month", "year"])
+    .enum(FRESHNESS_VALUES)
     .optional()
     .describe("Optional recency filter."),
   include_domains: z
@@ -104,6 +111,11 @@ export function createSearchMesh(options?: CreateSearchMeshOptions): SearchMesh 
     options?.registry ??
     createDefaultRegistry(options?.lookup !== undefined ? { lookup: options.lookup } : undefined);
 
+  const proxyClient =
+    options?.fetch === undefined && config.proxy !== undefined
+      ? createProxyFetch(config.proxy)
+      : undefined;
+
   const meshOptions: SearchMeshOptions = {
     config,
     registry,
@@ -113,6 +125,9 @@ export function createSearchMesh(options?: CreateSearchMeshOptions): SearchMesh 
   };
   if (options?.fetch !== undefined) {
     meshOptions.fetch = options.fetch;
+  } else if (proxyClient !== undefined) {
+    meshOptions.fetch = proxyClient.fetch;
+    meshOptions.close = () => proxyClient.close();
   }
   if (options?.now !== undefined) {
     meshOptions.now = options.now;
@@ -124,7 +139,7 @@ export function createSearchMesh(options?: CreateSearchMeshOptions): SearchMesh 
 export function createMcpServer(mesh: SearchMesh): McpServer {
   const server = new McpServer({
     name: PACKAGE_NAME,
-    version: SERVER_VERSION,
+    version: PACKAGE_VERSION,
   });
 
   server.registerTool(

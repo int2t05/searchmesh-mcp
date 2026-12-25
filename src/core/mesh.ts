@@ -37,11 +37,16 @@ export interface SearchMeshOptions {
   config: SearchMeshConfig;
   registry: ProviderRegistry;
   fetch?: FetchLike;
+  close?: () => Promise<void>;
   now?: Clock;
   validateFetchUrl?: (url: string, signal: AbortSignal) => Promise<void>;
   failureThreshold?: number;
   cooldownMs?: number;
 }
+
+type CacheEntry =
+  | { kind: "search"; value: SearchOutput }
+  | { kind: "fetch"; value: FetchOutput };
 
 interface SearchBatchOutcome {
   ok: true;
@@ -71,23 +76,23 @@ function normalizeDomainsForKey(domains?: readonly string[]): string[] {
 }
 
 function buildSearchCacheKey(input: SearchInput): string {
-  return JSON.stringify([
+  return `search:${JSON.stringify([
     input.query.trim().toLowerCase(),
     input.maxResults,
     input.mode,
     input.freshness?.trim().toLowerCase() ?? "",
     normalizeDomainsForKey(input.includeDomains),
     normalizeDomainsForKey(input.excludeDomains),
-  ]);
+  ])}`;
 }
 
 function buildFetchCacheKey(input: FetchInput): string {
-  return JSON.stringify([
+  return `fetch:${JSON.stringify([
     normalizeUrl(input.url),
     input.format,
     input.maxChars,
     input.mode,
-  ]);
+  ])}`;
 }
 
 function cloneSearchOutput(output: SearchOutput, cacheHit: boolean): SearchOutput {
@@ -153,7 +158,7 @@ function filterSearchItems(
   );
 }
 
-function isBlockedUrlError(err: unknown): boolean {
+function isSsrfBlockedError(err: unknown): boolean {
   return err instanceof ProviderError && err.reason === "blocked_url";
 }
 
@@ -184,10 +189,10 @@ export class SearchMesh {
   private readonly config: SearchMeshConfig;
   private readonly registry: ProviderRegistry;
   private readonly fetchImpl: FetchLike;
+  private readonly closeHandler: (() => Promise<void>) | undefined;
   private readonly now: Clock;
   private readonly validateFetchUrl: ((url: string, signal: AbortSignal) => Promise<void>) | undefined;
-  private readonly searchCache: LruTtlCache<SearchOutput>;
-  private readonly fetchCache: LruTtlCache<FetchOutput>;
+  private readonly cache: LruTtlCache<CacheEntry>;
   private readonly rateLimiter: SlidingWindowRateLimiter;
   private readonly breaker: CircuitBreaker;
 
@@ -195,13 +200,10 @@ export class SearchMesh {
     this.config = options.config;
     this.registry = options.registry;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.closeHandler = options.close;
     this.now = options.now ?? (() => Date.now());
     this.validateFetchUrl = options.validateFetchUrl;
-    this.searchCache = new LruTtlCache<SearchOutput>({
-      ttlMs: options.config.cacheTtlMs,
-      maxEntries: options.config.cacheMaxEntries,
-    });
-    this.fetchCache = new LruTtlCache<FetchOutput>({
+    this.cache = new LruTtlCache<CacheEntry>({
       ttlMs: options.config.cacheTtlMs,
       maxEntries: options.config.cacheMaxEntries,
     });
@@ -217,15 +219,23 @@ export class SearchMesh {
     this.breaker = new CircuitBreaker(breakerOptions);
   }
 
+  async close(): Promise<void> {
+    await this.closeHandler?.();
+  }
+
   redactText(text: string): string {
     return redactSecrets(text, this.config.secrets);
   }
 
   async search(input: SearchInput, parentSignal?: AbortSignal): Promise<SearchOutput> {
+    if (input.maxResults <= 0) {
+      return { results: [], usedProviders: [], degraded: [], cacheHit: false };
+    }
+
     const cacheKey = buildSearchCacheKey(input);
-    const cached = this.searchCache.get(cacheKey, this.now());
-    if (cached !== undefined) {
-      return cloneSearchOutput(cached, true);
+    const cached = this.cache.get(cacheKey, this.now());
+    if (cached?.kind === "search") {
+      return cloneSearchOutput(cached.value, true);
     }
 
     const candidates = this.registry.listSearch(this.config.searchOrder);
@@ -236,7 +246,11 @@ export class SearchMesh {
         : await this.searchFallback(candidates, providerInput, input.mode, parentSignal);
 
     if (output.usedProviders.length > 0) {
-      this.searchCache.set(cacheKey, cloneSearchOutput(output, false), this.now());
+      this.cache.set(
+        cacheKey,
+        { kind: "search", value: cloneSearchOutput(output, false) },
+        this.now(),
+      );
     }
     return cloneSearchOutput(output, false);
   }
@@ -244,10 +258,7 @@ export class SearchMesh {
   async fetch(input: FetchInput, parentSignal?: AbortSignal): Promise<FetchOutput> {
     // 入口 SSRF 校验优先于缓存读取，确保被拦截地址绝不会命中旧缓存或触发上游调用。
     if (this.validateFetchUrl !== undefined) {
-      const { signal, dispose } = createTimeoutSignal(
-        parentSignal ?? new AbortController().signal,
-        this.config.requestTimeoutMs,
-      );
+      const { signal, dispose } = this.withTimeoutSignal(parentSignal);
       try {
         await this.validateFetchUrl(input.url, signal);
       } catch (err) {
@@ -260,9 +271,9 @@ export class SearchMesh {
     }
 
     const cacheKey = buildFetchCacheKey(input);
-    const cached = this.fetchCache.get(cacheKey, this.now());
-    if (cached !== undefined) {
-      return cloneFetchOutput(cached, true);
+    const cached = this.cache.get(cacheKey, this.now());
+    if (cached?.kind === "fetch") {
+      return cloneFetchOutput(cached.value, true);
     }
 
     const candidates = this.registry.listFetch(this.config.fetchOrder);
@@ -282,10 +293,7 @@ export class SearchMesh {
         continue;
       }
 
-      const { signal, dispose } = createTimeoutSignal(
-        parentSignal ?? new AbortController().signal,
-        this.config.requestTimeoutMs,
-      );
+      const { signal, dispose } = this.withTimeoutSignal(parentSignal);
       try {
         const result = await provider.fetch(providerInput, this.createProviderContext(signal));
         if (result.content.trim().length === 0) {
@@ -307,10 +315,14 @@ export class SearchMesh {
           degraded,
           cacheHit: false,
         };
-        this.fetchCache.set(cacheKey, cloneFetchOutput(output, false), this.now());
+        this.cache.set(
+          cacheKey,
+          { kind: "fetch", value: cloneFetchOutput(output, false) },
+          this.now(),
+        );
         return cloneFetchOutput(output, false);
       } catch (err) {
-        if (parentSignal?.aborted || isBlockedUrlError(err)) {
+        if (parentSignal?.aborted || isSsrfBlockedError(err)) {
           // 外部取消与目标 SSRF 拦截均非上游故障，释放可能占用的 half_open 探针，不污染熔断器。
           this.breaker.recordSuccess(provider.id);
           degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
@@ -373,11 +385,7 @@ export class SearchMesh {
 
       const outcome = await this.invokeSearchProvider(provider, index, input, parentSignal);
       if (outcome.ok) {
-        const sliced = outcome.items.slice(0, Math.max(0, input.maxResults));
-        if (sliced.length === 0) {
-          degraded.push({ provider: provider.id, reason: "empty_results" });
-          continue;
-        }
+        const sliced = outcome.items.slice(0, input.maxResults);
         return {
           results: sliced.map((item) => toSearchResultItem(item, provider.id)),
           usedProviders: [provider.id],
@@ -451,6 +459,12 @@ export class SearchMesh {
       await Promise.race(inFlight);
     }
 
+    if (parentSignal?.aborted) {
+      // 即使慢 Provider 忽略 abort 并晚到 resolve（甚至凑满 targetCount），也不得返回结果或写缓存。
+      appendCallerAborted(degraded);
+      return { results: [], usedProviders: [], degraded, cacheHit: false };
+    }
+
     if (successful.length === 0) {
       return { results: [], usedProviders: [], degraded, cacheHit: false };
     }
@@ -476,10 +490,7 @@ export class SearchMesh {
     input: ProviderSearchInput,
     parentSignal?: AbortSignal,
   ): Promise<SearchInvokeOutcome> {
-    const { signal, dispose } = createTimeoutSignal(
-      parentSignal ?? new AbortController().signal,
-      this.config.requestTimeoutMs,
-    );
+    const { signal, dispose } = this.withTimeoutSignal(parentSignal);
     try {
       const items = await provider.search(input, this.createProviderContext(signal));
       const filtered = filterSearchItems(items, input);
@@ -492,7 +503,7 @@ export class SearchMesh {
       }
       return { ok: true, order, provider: provider.id, items: filtered };
     } catch (err) {
-      if (parentSignal?.aborted || isBlockedUrlError(err)) {
+      if (parentSignal?.aborted || isSsrfBlockedError(err)) {
         this.breaker.recordSuccess(provider.id);
       } else {
         this.breaker.recordFailure(provider.id, this.now());
@@ -504,6 +515,20 @@ export class SearchMesh {
     } finally {
       dispose();
     }
+  }
+
+  private withTimeoutSignal(parentSignal?: AbortSignal): {
+    signal: AbortSignal;
+    dispose: () => void;
+  } {
+    return createTimeoutSignal(
+      parentSignal ?? new AbortController().signal,
+      this.config.requestTimeoutMs,
+    );
+  }
+
+  private getEffectiveRateLimitQps(provider: SearchProvider | FetchProvider): number {
+    return provider.getRateLimitQps?.(this.config) ?? provider.defaultRateLimitQps;
   }
 
   private tryAcquireProvider(
@@ -528,7 +553,7 @@ export class SearchMesh {
       return false;
     }
 
-    if (!this.rateLimiter.tryAcquire(provider.id, provider.defaultRateLimitQps, currentNow)) {
+    if (!this.rateLimiter.tryAcquire(provider.id, this.getEffectiveRateLimitQps(provider), currentNow)) {
       degraded.push({ provider: provider.id, reason: "rate_limited" });
       return false;
     }
@@ -547,6 +572,7 @@ export class SearchMesh {
       fetch: this.fetchImpl,
       signal,
       maxBytes: this.config.maxFetchBytes,
+      now: this.now,
     };
   }
 
@@ -564,7 +590,7 @@ export class SearchMesh {
       configured,
       available: configured && circuitState !== "open",
       circuitState,
-      rateLimitQps: provider.defaultRateLimitQps,
+      rateLimitQps: this.getEffectiveRateLimitQps(provider),
       priority,
     };
   }

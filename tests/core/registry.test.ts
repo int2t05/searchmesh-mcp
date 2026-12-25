@@ -52,11 +52,11 @@ describe("ProviderRegistry", () => {
     registry.registerSearch(replacement);
     registry.registerFetch(makeFetchProvider("exa"));
 
-    expect(registry.getSearchProvider("exa")).toBe(replacement);
-    expect(registry.getSearchProvider("exa")?.defaultRateLimitQps).toBe(9);
-    expect(registry.getFetchProvider("exa")?.kind).toBe("fetch");
+    expect(registry.listSearch()).toEqual([replacement]);
+    expect(registry.listSearch()[0]?.defaultRateLimitQps).toBe(9);
     expect(registry.listFetch(["exa", "exa"]).map((p) => p.id)).toEqual(["exa"]);
-    expect(registry.getSearchProvider("unknown")).toBeUndefined();
-    expect(registry.getFetchProvider("unknown")).toBeUndefined();
+    expect(registry.listFetch()[0]?.kind).toBe("fetch");
+    expect(registry.listSearch(["unknown"])).toEqual([replacement]);
+    expect(registry.listFetch(["unknown"]).map((p) => p.id)).toEqual(["exa"]);
   });
 });

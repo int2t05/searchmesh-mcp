@@ -68,15 +68,29 @@ describe("CLI entrypoint (src/index.ts)", () => {
     expect(startSpy).not.toHaveBeenCalled();
   });
 
-  it("starts MCP server over stdio when invoked via a symlink (npx/global bin)", async () => {
+  it("starts MCP server over stdio when invoked via a symlink (npx/global bin) and closes mesh on transport close", async () => {
     const startSpy = vi.fn(() => Promise.resolve());
+    const closeSpy = vi.fn(() => Promise.resolve());
+    let capturedOnClose: (() => void) | undefined;
     const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const actualServer = await vi.importActual<typeof import("../src/server.js")>("../src/server.js");
+    vi.doMock("../src/server.js", () => ({
+      ...actualServer,
+      createSearchMesh: (...args: Parameters<typeof actualServer.createSearchMesh>) => {
+        const mesh = actualServer.createSearchMesh(...args);
+        vi.spyOn(mesh, "close").mockImplementation(closeSpy);
+        return mesh;
+      },
+    }));
     vi.doMock("@modelcontextprotocol/sdk/server/stdio.js", () => ({
       StdioServerTransport: class {
         onmessage?: (message: unknown) => void;
         onerror?: (error: Error) => void;
         onclose?: () => void;
-        start = startSpy;
+        start = () => {
+          capturedOnClose = this.onclose;
+          return startSpy();
+        };
         send = () => Promise.resolve();
         close = () => Promise.resolve();
       },
@@ -88,6 +102,11 @@ describe("CLI entrypoint (src/index.ts)", () => {
 
     await vi.waitFor(() => {
       expect(startSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedOnClose).toBeTypeOf("function");
+    capturedOnClose?.();
+    await vi.waitFor(() => {
+      expect(closeSpy).toHaveBeenCalledTimes(1);
     });
     expect(stderrSpy).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(originalExitCode);

@@ -3,6 +3,7 @@
  */
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP, isIPv4, isIPv6 } from "node:net";
+import { Agent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from "undici";
 import { ProviderError } from "./errors.js";
 import type { FetchLike } from "./types.js";
 
@@ -268,11 +269,17 @@ async function lookupWithSignal(
   }
 }
 
-export async function assertSafePublicUrl(
-  rawUrl: string,
-  lookup: DnsLookupFn = defaultDnsLookup,
-  signal?: AbortSignal,
-): Promise<URL> {
+function normalizeHostname(rawHostname: string): string {
+  const lower = rawHostname.toLowerCase();
+  const unbracketed = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
+  return unbracketed.replace(/\.+$/, "");
+}
+
+function parseAndValidateUrlEntry(rawUrl: string): {
+  parsed: URL;
+  normalizedHost: string;
+  isIpLiteral: boolean;
+} {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -287,10 +294,7 @@ export async function assertSafePublicUrl(
     throw new ProviderError("blocked_url", "Blocked URL with embedded credentials");
   }
 
-  const rawHost = parsed.hostname.toLowerCase();
-  const unbracketed =
-    rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
-  const normalizedHost = unbracketed.replace(/\.+$/, "");
+  const normalizedHost = normalizeHostname(parsed.hostname);
   if (normalizedHost.length === 0) {
     throw new ProviderError("blocked_url", "Blocked URL with empty hostname");
   }
@@ -305,9 +309,17 @@ export async function assertSafePublicUrl(
         `Blocked private or reserved IP address: ${normalizedHost}`,
       );
     }
-    return parsed;
+    return { parsed, normalizedHost, isIpLiteral: true };
   }
 
+  return { parsed, normalizedHost, isIpLiteral: false };
+}
+
+async function resolveAndValidateAddresses(
+  normalizedHost: string,
+  lookup: DnsLookupFn,
+  signal?: AbortSignal,
+): Promise<DnsLookupAddress[]> {
   let addresses: DnsLookupAddress[];
   try {
     addresses = await lookupWithSignal(lookup, normalizedHost, signal);
@@ -334,7 +346,103 @@ export async function assertSafePublicUrl(
     }
   }
 
+  return addresses;
+}
+
+export async function assertSafePublicUrl(
+  rawUrl: string,
+  lookup: DnsLookupFn = defaultDnsLookup,
+  signal?: AbortSignal,
+): Promise<URL> {
+  const { parsed, normalizedHost, isIpLiteral } = parseAndValidateUrlEntry(rawUrl);
+  if (isIpLiteral) {
+    return parsed;
+  }
+  await resolveAndValidateAddresses(normalizedHost, lookup, signal);
   return parsed;
+}
+
+async function fetchWithPinnedDns(
+  safeUrl: URL,
+  init: RequestInit,
+  lookup: DnsLookupFn,
+): Promise<Response> {
+  const signal = init.signal ?? undefined;
+  if (signal?.aborted) {
+    throw new ProviderError("timeout", "DNS lookup aborted");
+  }
+
+  let pinnedError: ProviderError | undefined;
+  const agent = new Agent({
+    connect: {
+      lookup(hostname, options, callback) {
+        const normalizedHost = normalizeHostname(hostname);
+        resolveAndValidateAddresses(normalizedHost, lookup, signal)
+          .then((addresses) => {
+            const family = options.family;
+            const selected =
+              family === 4 || family === 6
+                ? addresses.filter((entry) => entry.family === family)
+                : addresses;
+            const [first] = selected;
+            if (first === undefined) {
+              const err = new ProviderError(
+                "blocked_url",
+                `DNS lookup returned no IPv${String(family)} addresses for host: ${normalizedHost}`,
+              );
+              pinnedError = err;
+              callback(err, "", 4);
+              return;
+            }
+            if (options.all) {
+              callback(
+                null,
+                selected.map((entry) => ({ address: entry.address, family: entry.family })),
+              );
+              return;
+            }
+            callback(null, first.address, first.family);
+          })
+          .catch((err: unknown) => {
+            const resolvedError = err instanceof Error ? err : new Error(String(err));
+            if (resolvedError instanceof ProviderError) {
+              pinnedError = resolvedError;
+            }
+            callback(resolvedError, "", 4);
+          });
+      },
+    },
+  });
+
+  const undiciInit: UndiciRequestInit = {
+    redirect: "manual",
+    dispatcher: agent,
+  };
+  if (init.method !== undefined) {
+    undiciInit.method = init.method;
+  }
+  if (init.headers !== undefined) {
+    undiciInit.headers = Array.from(new Headers(init.headers).entries());
+  }
+  if (signal !== undefined) {
+    undiciInit.signal = signal;
+  }
+  if (init.body !== undefined && init.body !== null) {
+    undiciInit.body = new Uint8Array(await new Response(init.body).arrayBuffer());
+  }
+
+  try {
+    const response = await undiciFetch(safeUrl.toString(), undiciInit);
+    return response as unknown as Response;
+  } catch (err) {
+    if (pinnedError !== undefined) {
+      throw pinnedError;
+    }
+    throw err;
+  } finally {
+    // undici v7 的 close() 会等待当前在途响应流读完或取消后再释放连接，避免截断响应体或泄漏 Agent。
+    void agent.close().catch(() => undefined);
+  }
 }
 
 export async function ssrfSafeFetch(
@@ -343,12 +451,22 @@ export async function ssrfSafeFetch(
   deps: { fetch: FetchLike; lookup?: DnsLookupFn; maxRedirects?: number },
 ): Promise<{ response: Response; finalUrl: string }> {
   const maxRedirects = deps.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+  const isDirectFetch = deps.fetch === globalThis.fetch;
   let currentUrl = rawUrl;
 
   for (let redirects = 0; ; redirects += 1) {
-    const safeUrl = await assertSafePublicUrl(currentUrl, deps.lookup, init.signal ?? undefined);
-    // 注入式 FetchLike 与默认 DNS 解析间仍存在理论 DNS rebinding 窗口，保持接口可测不绑死 undici。
-    const response = await deps.fetch(safeUrl.toString(), { ...init, redirect: "manual" });
+    let safeUrl: URL;
+    let response: Response;
+
+    if (isDirectFetch) {
+      // 直连路径在连接期完成单次 DNS 解析、IP 校验与 socket 固定，消除 TOCTOU rebinding 窗口。
+      safeUrl = parseAndValidateUrlEntry(currentUrl).parsed;
+      response = await fetchWithPinnedDns(safeUrl, init, deps.lookup ?? defaultDnsLookup);
+    } else {
+      // 代理模式由代理侧完成最终出站解析，注入式 stub 由调用方控制；此处保留入口预检。
+      safeUrl = await assertSafePublicUrl(currentUrl, deps.lookup, init.signal ?? undefined);
+      response = await deps.fetch(safeUrl.toString(), { ...init, redirect: "manual" });
+    }
 
     if (!REDIRECT_STATUS_CODES.has(response.status)) {
       return { response, finalUrl: safeUrl.toString() };

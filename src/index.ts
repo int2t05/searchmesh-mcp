@@ -24,6 +24,9 @@ async function main(): Promise<void> {
   redact = (text: string): string => mesh.redactText(text);
   const server = createMcpServer(mesh);
   const transport = new StdioServerTransport();
+  transport.onclose = () => {
+    void mesh.close().catch(() => undefined);
+  };
   await server.connect(transport);
 }
 

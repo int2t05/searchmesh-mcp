@@ -43,14 +43,6 @@ export class ProviderRegistry {
     this.fetchProviders.set(provider.id, provider);
   }
 
-  getSearchProvider(id: string): SearchProvider | undefined {
-    return this.searchProviders.get(id);
-  }
-
-  getFetchProvider(id: string): FetchProvider | undefined {
-    return this.fetchProviders.get(id);
-  }
-
   listSearch(order?: readonly string[]): SearchProvider[] {
     return listOrdered(this.searchProviders, order);
   }

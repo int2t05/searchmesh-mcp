@@ -865,7 +865,7 @@ describe("SearchMesh", () => {
     expect(out).toBe("raw=[REDACTED] enc=[REDACTED]");
   });
 
-  it("透传 freshness/excludeDomains，且 maxResults<=0 在 fallback 与 fuse 下均不缓存空结果", async () => {
+  it("maxResults<=0 在 fallback 与 fuse 下均直接返回空结果且不调用 Provider，大于 0 时透传 freshness/excludeDomains", async () => {
     const received: ProviderSearchInput[] = [];
     const registry = new ProviderRegistry();
     registry.registerSearch(
@@ -890,19 +890,188 @@ describe("SearchMesh", () => {
       freshness: "week",
       excludeDomains: ["spam.example.com"],
     });
-    expect(fallbackZero.usedProviders).toEqual([]);
-    expect(fallbackZero.degraded).toEqual([{ provider: "exa", reason: "empty_results" }]);
-    expect(received[0]).toEqual({
-      query: "zero",
-      maxResults: 0,
+    expect(fallbackZero).toEqual({
+      results: [],
+      usedProviders: [],
+      degraded: [],
+      cacheHit: false,
+    });
+
+    const fuseZero = await mesh.search({ query: "zero-fuse", maxResults: -1, mode: "fuse" });
+    expect(fuseZero).toEqual({
+      results: [],
+      usedProviders: [],
+      degraded: [],
+      cacheHit: false,
+    });
+    expect(received).toHaveLength(0);
+
+    const valid = await mesh.search({
+      query: "valid",
+      maxResults: 3,
+      mode: "fallback",
       freshness: "week",
       excludeDomains: ["spam.example.com"],
     });
+    expect(valid.usedProviders).toEqual(["exa"]);
+    expect(received[0]).toEqual({
+      query: "valid",
+      maxResults: 3,
+      freshness: "week",
+      excludeDomains: ["spam.example.com"],
+    });
+  });
 
-    const fuseZero = await mesh.search({ query: "zero-fuse", maxResults: 0, mode: "fuse" });
-    expect(fuseZero.usedProviders).toEqual([]);
-    expect(fuseZero.results).toEqual([]);
-    expect(received).toHaveLength(2);
+  it("searchFuse 收到 parentSignal abort 且在途 Provider 忽略 abort 晚到 resolve 时返回空结果且不写缓存", async () => {
+    const slow = createDeferred<ProviderSearchItem[]>();
+    let calls = 0;
+
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "uncooperative",
+        handler: () => {
+          calls += 1;
+          return slow.promise;
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["uncooperative"],
+        fuseMaxProviders: 1,
+        requestTimeoutMs: 5_000,
+      }),
+      registry,
+    });
+
+    const controller = new AbortController();
+    const pending = mesh.search({ query: "late-resolve", maxResults: 5, mode: "fuse" }, controller.signal);
+    await vi.waitFor(() => {
+      expect(calls).toBe(1);
+    });
+
+    controller.abort();
+    // 故意忽略 abort 并晚到 resolve，验证不会进入 usedProviders 或写入缓存。
+    slow.resolve([{ title: "Late Result", url: "https://example.com/late", snippet: "stale" }]);
+
+    const abortedOut = await pending;
+    expect(abortedOut.results).toEqual([]);
+    expect(abortedOut.usedProviders).toEqual([]);
+    expect(abortedOut.cacheHit).toBe(false);
+    expect(abortedOut.degraded).toEqual([
+      { provider: "caller", reason: "timeout", detail: "Request aborted by caller" },
+    ]);
+
+    // 若错误写入缓存，下一次正常查询会命中缓存且 calls 仍为 1。
+    const retryPromise = mesh.search({ query: "late-resolve", maxResults: 5, mode: "fuse" });
+    await vi.waitFor(() => {
+      expect(calls).toBe(2);
+    });
+    const retryOut = await retryPromise;
+    expect(retryOut.cacheHit).toBe(false);
+    expect(retryOut.usedProviders).toEqual(["uncooperative"]);
+  });
+
+  it("search 与 fetch 共享缓存总容量上限 cacheMaxEntries", async () => {
+    let searchCalls = 0;
+    let fetchCalls = 0;
+    const registry = new ProviderRegistry();
+    registry.registerSearch(
+      makeSearchProvider({
+        id: "exa",
+        handler: (input) => {
+          searchCalls += 1;
+          return Promise.resolve([{ title: input.query, url: `https://example.com/${input.query}`, snippet: "ok" }]);
+        },
+      }),
+    );
+    registry.registerFetch(
+      makeFetchProvider({
+        id: "firecrawl",
+        handler: (input) => {
+          fetchCalls += 1;
+          return Promise.resolve({
+            url: input.url,
+            finalUrl: input.url,
+            title: "Fetched",
+            content: "body content",
+          });
+        },
+      }),
+    );
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        searchOrder: ["exa"],
+        fetchOrder: ["firecrawl"],
+        cacheMaxEntries: 2,
+      }),
+      registry,
+    });
+
+    await mesh.search({ query: "s1", maxResults: 5, mode: "fallback" });
+    await mesh.fetch({ url: "https://example.com/f1", format: "markdown", maxChars: 100, mode: "fallback" });
+    // 第 3 条插入后应淘汰最旧的 search:s1。
+    await mesh.search({ query: "s2", maxResults: 5, mode: "fallback" });
+    expect(searchCalls).toBe(2);
+    expect(fetchCalls).toBe(1);
+
+    const fetchHit = await mesh.fetch({
+      url: "https://example.com/f1",
+      format: "markdown",
+      maxChars: 100,
+      mode: "fallback",
+    });
+    expect(fetchHit.cacheHit).toBe(true);
+    expect(fetchCalls).toBe(1);
+
+    const evicted = await mesh.search({ query: "s1", maxResults: 5, mode: "fallback" });
+    expect(evicted.cacheHit).toBe(false);
+    expect(searchCalls).toBe(3);
+  });
+
+  it("getRateLimitQps(config) 动态生效于限流与 providers_status，并向 ProviderContext 注入 now", async () => {
+    let clock = 10_000;
+    let observedNow: number | undefined;
+    const registry = new ProviderRegistry();
+    registry.registerSearch({
+      id: "dynamic-search",
+      kind: "search",
+      costTier: "free_key",
+      defaultRateLimitQps: 10,
+      getRateLimitQps: (cfg) => (cfg.exaApiKey !== undefined ? 1 : 5),
+      isConfigured: () => true,
+      search: (_input, ctx) => {
+        observedNow = ctx.now?.();
+        return Promise.resolve([{ title: "Hit", url: "https://example.com", snippet: "ok" }]);
+      },
+    });
+
+    const mesh = new SearchMesh({
+      config: createConfig({
+        exaApiKey: "present",
+        searchOrder: ["dynamic-search"],
+        cacheTtlMs: 0,
+      }),
+      registry,
+      now: () => clock,
+    });
+
+    expect(mesh.getProvidersStatus("search")[0]?.rateLimitQps).toBe(1);
+    const first = await mesh.search({ query: "one", maxResults: 5, mode: "fallback" });
+    expect(first.usedProviders).toEqual(["dynamic-search"]);
+    expect(observedNow).toBe(10_000);
+
+    // 同一时间窗内第 2 次应被动态 QPS=1 拦截。
+    const second = await mesh.search({ query: "two", maxResults: 5, mode: "fallback" });
+    expect(second.usedProviders).toEqual([]);
+    expect(second.degraded).toEqual([{ provider: "dynamic-search", reason: "rate_limited" }]);
+
+    clock = 11_001;
+    const third = await mesh.search({ query: "three", maxResults: 5, mode: "fallback" });
+    expect(third.usedProviders).toEqual(["dynamic-search"]);
   });
 
   it("fuse 跳过未配置或免费模式下的付费源，且中途取消会等待剩余在途任务收敛", async () => {

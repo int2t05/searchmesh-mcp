@@ -347,4 +347,210 @@ describe("ssrfSafeFetch", () => {
       ),
     ).rejects.toMatchObject({ reason: "blocked_url", statusCode: 302 });
   });
+
+  it("直连路径（globalThis.fetch）在连接期固定 DNS：拒绝私网 IP 时不建立 TCP 连接且仅解析一次", async () => {
+    const { createServer } = await import("node:http");
+    let connections = 0;
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("should-not-reach");
+    });
+    server.on("connection", () => {
+      connections += 1;
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (addr === null || typeof addr === "string") {
+      throw new Error("Expected TCP server address");
+    }
+
+    const privateLookup = vi.fn<DnsLookupFn>(() =>
+      Promise.resolve([{ address: "127.0.0.1", family: 4 }]),
+    );
+
+    try {
+      await expect(
+        ssrfSafeFetch(
+          `http://rebind.example.invalid:${addr.port}/secret`,
+          { method: "GET" },
+          { fetch: globalThis.fetch, lookup: privateLookup },
+        ),
+      ).rejects.toMatchObject({ reason: "blocked_url" });
+
+      expect(privateLookup).toHaveBeenCalledTimes(1);
+      expect(connections).toBe(0);
+
+      // 已中止的 signal 应返回 timeout 且不发起连接。
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const abortLookup = vi.fn<DnsLookupFn>();
+      await expect(
+        ssrfSafeFetch(
+          `http://rebind.example.invalid:${addr.port}/aborted`,
+          { method: "GET", signal: preAborted.signal },
+          { fetch: globalThis.fetch, lookup: abortLookup },
+        ),
+      ).rejects.toMatchObject({ reason: "timeout" });
+      expect(abortLookup).not.toHaveBeenCalled();
+      expect(connections).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+
+  it("直连路径支持 options.all 与单地址回调、family 过滤、重定向与完整流式响应体", async () => {
+    const { createServer } = await import("node:http");
+    let step1Hits = 0;
+    let step2Hits = 0;
+    let postBody = "";
+    const server = createServer((req, res) => {
+      if (req.url === "/step1") {
+        step1Hits += 1;
+        res.writeHead(302, { location: "/step2" });
+        res.end();
+        return;
+      }
+      if (req.url === "/step2") {
+        step2Hits += 1;
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.write("chunk1-");
+        setTimeout(() => {
+          res.end("chunk2");
+        }, 30);
+        return;
+      }
+      if (req.url === "/echo" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          postBody = Buffer.concat(chunks).toString("utf8");
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("echo-ok");
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end("missing");
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (addr === null || typeof addr === "string") {
+      throw new Error("Expected TCP server address");
+    }
+
+    const observedLookups: Array<{ all: boolean; family: number | undefined; result: unknown }> = [];
+    let forceSingleMode = false;
+    let forceFamily: number | undefined;
+
+    vi.resetModules();
+    vi.doMock("undici", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("undici")>();
+      class RedirectedAgent extends actual.Agent {
+        constructor(opts?: ConstructorParameters<typeof actual.Agent>[0]) {
+          const connectOpts =
+            typeof opts?.connect === "object" && opts.connect !== null ? opts.connect : undefined;
+          const innerLookup =
+            connectOpts !== undefined &&
+            "lookup" in connectOpts &&
+            typeof connectOpts.lookup === "function"
+              ? connectOpts.lookup
+              : undefined;
+          super({
+            ...opts,
+            connect: {
+              ...connectOpts,
+              lookup(hostname, options, callback) {
+                if (innerLookup === undefined) {
+                  callback(new Error("missing lookup"), "", 4);
+                  return;
+                }
+                const all = forceSingleMode ? false : Boolean(options.all);
+                const family = forceFamily ?? options.family;
+                innerLookup(
+                  hostname,
+                  { ...options, all, ...(family !== undefined ? { family } : {}) },
+                  (err, address, resolvedFamily) => {
+                    observedLookups.push({
+                      all,
+                      family: typeof family === "number" ? family : undefined,
+                      result: err ?? address,
+                    });
+                    if (err !== null) {
+                      callback(err, "", 4);
+                      return;
+                    }
+                    if (options.all) {
+                      callback(null, [{ address: "127.0.0.1", family: 4 }]);
+                      return;
+                    }
+                    callback(null, "127.0.0.1", resolvedFamily ?? 4);
+                  },
+                );
+              },
+            },
+          });
+        }
+      }
+      return {
+        ...actual,
+        Agent: RedirectedAgent,
+      };
+    });
+
+    try {
+      const { ssrfSafeFetch: pinnedSsrfSafeFetch } = await import("../../src/core/ssrf.js");
+      const lookup = vi.fn<DnsLookupFn>(() =>
+        Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+      );
+
+      // 1. options.all=true + 302 重定向 + 延迟分块响应体不被 agent.close() 截断。
+      const redirected = await pinnedSsrfSafeFetch(
+        `http://pinned.example.invalid:${addr.port}/step1`,
+        { method: "GET", headers: { "User-Agent": "searchmesh-test" } },
+        { fetch: globalThis.fetch, lookup },
+      );
+      expect(redirected.finalUrl).toBe(`http://pinned.example.invalid:${addr.port}/step2`);
+      expect(await redirected.response.text()).toBe("chunk1-chunk2");
+      expect(step1Hits).toBe(1);
+      expect(step2Hits).toBe(1);
+      // 每跳恰好解析一次，消除入口预检 + 连接期二次解析的 TOCTOU。
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(observedLookups[0]?.result).toEqual([{ address: "93.184.216.34", family: 4 }]);
+
+      // 2. options.all=false 单地址回调分支 + POST 请求体透传。
+      forceSingleMode = true;
+      const echoed = await pinnedSsrfSafeFetch(
+        `http://pinned.example.invalid:${addr.port}/echo`,
+        { method: "POST", body: "hello-pinned" },
+        { fetch: globalThis.fetch, lookup },
+      );
+      expect(await echoed.response.text()).toBe("echo-ok");
+      expect(postBody).toBe("hello-pinned");
+      expect(observedLookups[2]?.all).toBe(false);
+      expect(observedLookups[2]?.result).toBe("93.184.216.34");
+
+      // 3. options.family=6 但解析结果仅含 IPv4 时抛 blocked_url。
+      forceSingleMode = false;
+      forceFamily = 6;
+      await expect(
+        pinnedSsrfSafeFetch(
+          `http://pinned.example.invalid:${addr.port}/step2`,
+          { method: "GET" },
+          { fetch: globalThis.fetch, lookup },
+        ),
+      ).rejects.toMatchObject({ reason: "blocked_url" });
+    } finally {
+      vi.doUnmock("undici");
+      vi.resetModules();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
 });

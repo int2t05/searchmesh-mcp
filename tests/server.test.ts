@@ -1,7 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createServer } from "node:http";
 import type { SearchMesh } from "../src/core/mesh.js";
+import { PACKAGE_NAME, PACKAGE_VERSION } from "../src/core/meta.js";
 import type { DnsLookupFn } from "../src/core/ssrf.js";
 import type { FetchLike } from "../src/core/types.js";
 import { createMcpServer, createSearchMesh, type CreateSearchMeshOptions } from "../src/server.js";
@@ -551,5 +553,104 @@ describe("MCP Server", () => {
     );
     expect(statusErr.isError).toBe(true);
     expect(statusErr.payload.error).toBe("status panic [REDACTED]");
+  });
+
+  it("reports server metadata matching core/meta.ts", async () => {
+    const client = await createTestClient();
+    expect(client.getServerVersion()).toEqual({
+      name: PACKAGE_NAME,
+      version: PACKAGE_VERSION,
+    });
+  });
+
+  it("wires HTTP_PROXY automatically without options.fetch, keeps local SSRF guard, and closes cleanly", async () => {
+    const { connect: netConnect } = await import("node:net");
+    const proxyAuthorities: string[] = [];
+    const targetServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          results: [
+            {
+              title: "Via Proxy",
+              url: "https://example.org/proxied",
+              content: "fetched through proxy",
+            },
+          ],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => {
+      targetServer.listen(0, "127.0.0.1", resolve);
+    });
+    const targetAddr = targetServer.address();
+    if (targetAddr === null || typeof targetAddr === "string") {
+      throw new Error("Expected target TCP address");
+    }
+
+    // undici v7 ProxyAgent 默认对 http/https 均发起 CONNECT 隧道。
+    const proxyServer = createServer();
+    proxyServer.on("connect", (req, clientSocket, head) => {
+      proxyAuthorities.push(req.url ?? "");
+      const upstream = netConnect(targetAddr.port, "127.0.0.1", () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+    await new Promise<void>((resolve) => {
+      proxyServer.listen(0, "127.0.0.1", resolve);
+    });
+    const proxyAddr = proxyServer.address();
+    if (proxyAddr === null || typeof proxyAddr === "string") {
+      throw new Error("Expected proxy TCP address");
+    }
+
+    const mesh = createSearchMesh({
+      env: {
+        HTTP_PROXY: `http://127.0.0.1:${proxyAddr.port}`,
+        SEARXNG_BASE_URL: "http://searx.example.invalid",
+        SEARCHMESH_SEARCH_ORDER: "searxng",
+        SEARCHMESH_FETCH_ORDER: "readability",
+      },
+      lookup: PUBLIC_LOOKUP,
+    });
+
+    try {
+      const searchOut = await mesh.search({
+        query: "proxy test",
+        maxResults: 5,
+        mode: "fallback",
+      });
+      expect(searchOut.usedProviders).toEqual(["searxng"]);
+      expect(searchOut.results[0]?.title).toBe("Via Proxy");
+      expect(proxyAuthorities).toEqual(["searx.example.invalid:80"]);
+
+      const blockedFetch = await mesh.fetch({
+        url: "http://127.0.0.1/internal",
+        format: "markdown",
+        maxChars: 1000,
+        mode: "fallback",
+      });
+      expect(blockedFetch.usedProviders).toEqual([]);
+      expect(blockedFetch.degraded[0]).toMatchObject({
+        provider: "ssrf_guard",
+        reason: "blocked_url",
+      });
+      expect(proxyAuthorities).toHaveLength(1);
+    } finally {
+      await mesh.close();
+      proxyServer.closeAllConnections?.();
+      targetServer.closeAllConnections?.();
+      await Promise.all([
+        new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+        new Promise<void>((resolve) => targetServer.close(() => resolve())),
+      ]);
+    }
   });
 });
