@@ -370,6 +370,16 @@ export function parseReviewResponse(payload) {
   };
 }
 
+async function withTimeout(timeoutMs, fn) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fn(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 调用 OpenAI 兼容 /chat/completions 接口并解析审查结果。 */
 export async function callLlmReview({
   apiKey,
@@ -391,44 +401,42 @@ export async function callLlmReview({
     throw new Error("缺少必需环境变量：LLM_REVIEW_MODEL");
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${normalizedKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: normalizedModel,
-        messages,
-        temperature: 0,
-        max_tokens: maxTokens,
-        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      }),
-      signal: controller.signal,
+    return await withTimeout(timeoutMs, async (signal) => {
+      const response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${normalizedKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: normalizedModel,
+          messages,
+          temperature: 0,
+          max_tokens: maxTokens,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        }),
+        signal,
+      });
+
+      if (!response.ok) {
+        const rawError = await response.text().catch(() => "");
+        // 先脱敏再截断，防止密钥跨越第 500 字符导致前缀泄漏
+        const safeError = redactSecrets(rawError, normalizedKey).slice(0, 500);
+        throw new Error(
+          `LLM 接口请求失败: HTTP ${response.status}${safeError ? ` ${safeError}` : ""}`,
+        );
+      }
+
+      const payload = await response.json();
+      return parseReviewResponse(payload);
     });
-
-    if (!response.ok) {
-      const rawError = await response.text().catch(() => "");
-      // 先脱敏再截断，防止密钥跨越第 500 字符导致前缀泄漏
-      const safeError = redactSecrets(rawError, normalizedKey).slice(0, 500);
-      throw new Error(
-        `LLM 接口请求失败: HTTP ${response.status}${safeError ? ` ${safeError}` : ""}`,
-      );
-    }
-
-    const payload = await response.json();
-    return parseReviewResponse(payload);
   } catch (err) {
     const rawMessage = err instanceof Error ? err.message : String(err);
     // 刻意不挂原始 err 作为 cause，防止未脱敏的密钥经栈/错误检查器泄露
     // eslint-disable-next-line preserve-caught-error
     throw new Error(redactSecrets(rawMessage, normalizedKey));
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -472,16 +480,6 @@ export function formatReviewComment({ result, headSha }) {
   }
 
   return lines.join("\n");
-}
-
-async function withTimeout(timeoutMs, fn) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fn(controller.signal);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** 查找已有带 marker 的 bot 评论并 PATCH 更新，否则 POST 新建。 */

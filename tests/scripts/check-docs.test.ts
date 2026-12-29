@@ -61,6 +61,8 @@ describe("checkNoTestSkips (AST)", () => {
       'test.concurrent.each([1]).todo("x %i");',
       'describe.each([1]).skipIf(cond)("s %i", () => {});',
       'it.each`a\n${1}`.skip("x", () => {});',
+      'it.skip.each`a\n${1}`("x", () => {});',
+      'it.each.call(it, [1]).skip("x", () => {});',
     ];
     for (const code of skipCases) {
       const errors = checkNoTestSkips("tests/sample.test.ts", code);
@@ -76,6 +78,7 @@ describe("checkNoTestSkips (AST)", () => {
       'test.concurrent.only("x", () => {});',
       'it.each([1, 2]).only("x %i", () => {});',
       'test.each`a\n${1}`.only("x", () => {});',
+      'it.only.each`a\n${1}`("x", () => {});',
     ];
     for (const code of onlyCases) {
       const errors = checkNoTestSkips("tests/sample.test.ts", code);
@@ -90,6 +93,8 @@ describe("checkNoTestSkips (AST)", () => {
       'test("x", { ["todo"]: true }, () => {});',
       'describe("s", ({ only: true }) as { only: boolean }, () => {});',
       'it.only("x", { skip: true }, () => {});',
+      'it.each([1])("x", { skip: true }, () => {});',
+      'test.concurrent("x", { todo: true }, () => {});',
     ];
     for (const code of bad) {
       const errors = checkNoTestSkips("tests/opts.test.ts", code);

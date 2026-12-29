@@ -1,9 +1,9 @@
-// 确定性规范检查：校验 Markdown 相对死链、过程性文档、已退役标识、测试 skip/todo/only 与 doc/impl 双向一致性（随 verify 必跑）
+// 确定性规范检查：校验 Markdown 相对死链、过程性文档、已退役标识、测试 skip/todo/only/skipIf/runIf（含 .each 链）与 doc/impl 双向一致性（随 verify 必跑）
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { staticString, unwrapExpr } from "./ast-utils.mjs";
+import { staticString } from "./ast-utils.mjs";
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets"]);
@@ -243,7 +243,7 @@ function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
 }
 
 function getMemberAccess(node) {
-  const unwrapped = unwrapExpr(node);
+  const unwrapped = ts.skipOuterExpressions(node);
   if (ts.isPropertyAccessExpression(unwrapped)) {
     return { target: unwrapped.expression, name: unwrapped.name.text };
   }
@@ -255,16 +255,38 @@ function getMemberAccess(node) {
 }
 
 function unwrapEachCall(node) {
-  const unwrapped = unwrapExpr(node);
+  const unwrapped = ts.skipOuterExpressions(node);
+  let inner = null;
   if (ts.isCallExpression(unwrapped)) {
-    const inner = getMemberAccess(unwrapped.expression);
-    if (inner?.name === "each") return inner;
+    inner = getMemberAccess(unwrapped.expression);
+  } else if (ts.isTaggedTemplateExpression(unwrapped)) {
+    inner = getMemberAccess(unwrapped.tag);
   }
-  if (ts.isTaggedTemplateExpression(unwrapped)) {
-    const inner = getMemberAccess(unwrapped.tag);
-    if (inner?.name === "each") return inner;
+  while (inner !== null) {
+    if (inner.name === "each") return inner;
+    if (inner.name === "call" || inner.name === "apply" || inner.name === "bind") {
+      inner = getMemberAccess(inner.target);
+      continue;
+    }
+    break;
   }
   return null;
+}
+
+function isOptionTestCallee(callee) {
+  const cur = ts.skipOuterExpressions(callee);
+  if (ts.isIdentifier(cur) && TEST_OPTION_CALLEES.has(cur.text)) return true;
+  // 剥离 .only / .concurrent / .each(...) 链式包装，覆盖 it.each([1])("x", { skip: true }, fn) 等选项对象。
+  let member = getMemberAccess(cur) ?? unwrapEachCall(cur);
+  while (member !== null) {
+    if (member.name !== "only" && member.name !== "concurrent" && member.name !== "each") {
+      return false;
+    }
+    const target = ts.skipOuterExpressions(member.target);
+    if (ts.isIdentifier(target) && TEST_OPTION_CALLEES.has(target.text)) return true;
+    member = getMemberAccess(target) ?? unwrapEachCall(target);
+  }
+  return false;
 }
 
 function propNameText(name) {
@@ -301,7 +323,7 @@ function findTestSkipAccess(callee) {
   let cur = getMemberAccess(callee);
   let matched = null;
   while (cur !== null) {
-    const target = unwrapExpr(cur.target);
+    const target = ts.skipOuterExpressions(cur.target);
     if (cur.name === "only" || TEST_SKIP_KEYS.has(cur.name)) {
       matched = matched ?? cur.name;
       const allowedReceivers = matched === "only" ? TEST_OPTION_CALLEES : TEST_SKIP_RECEIVERS;
@@ -326,6 +348,18 @@ function findTestSkipAccess(callee) {
   return null;
 }
 
+function reportTestSkipAccess(violations, source, normFile, node, skipAccess) {
+  if (skipAccess?.key === "only") {
+    violations.push(
+      `[no-test-only] ${normFile}:${lineOfNode(source, node)} 禁止聚焦测试 ${skipAccess.receiver}.only()`,
+    );
+  } else if (skipAccess !== null) {
+    violations.push(
+      `[no-test-skip] ${normFile}:${lineOfNode(source, node)} 禁止使用 ${skipAccess.receiver}.${skipAccess.key}()，${NO_TEST_SKIP_HINT}`,
+    );
+  }
+}
+
 /**
  * 基于 TypeScript AST 禁止测试代码出现 skip / todo / only / skipIf / runIf：
  * - 拦截 test/it/describe/suite/t 的 .skip() / .todo() / .skipIf() / .runIf() 及 test/it/describe/suite 的 .only()
@@ -338,30 +372,18 @@ export function checkNoTestSkips(file, code) {
   const violations = [];
 
   function visit(node) {
+    if (ts.isTaggedTemplateExpression(node)) {
+      // 覆盖 it.skip.each`...`(...) 等以标签模板作为修饰入口的写法，且避免与外层 CallExpression 重复计数。
+      const tagSkip = findTestSkipAccess(ts.skipOuterExpressions(node.tag));
+      reportTestSkipAccess(violations, source, normFile, node, tagSkip);
+    }
     if (ts.isCallExpression(node)) {
-      const callee = unwrapExpr(node.expression);
-      const skipAccess = findTestSkipAccess(callee);
-      if (skipAccess?.key === "only") {
-        violations.push(
-          `[no-test-only] ${normFile}:${lineOfNode(source, node)} 禁止聚焦测试 ${skipAccess.receiver}.only()`,
-        );
-      } else if (skipAccess !== null) {
-        violations.push(
-          `[no-test-skip] ${normFile}:${lineOfNode(source, node)} 禁止使用 ${skipAccess.receiver}.${skipAccess.key}()，${NO_TEST_SKIP_HINT}`,
-        );
-      }
-      const member = getMemberAccess(callee);
-      const memberTarget = member !== null ? unwrapExpr(member.target) : null;
-      const isDirectTestCall = ts.isIdentifier(callee) && TEST_OPTION_CALLEES.has(callee.text);
-      const isOnlyTestCall =
-        member !== null &&
-        member.name === "only" &&
-        memberTarget !== null &&
-        ts.isIdentifier(memberTarget) &&
-        TEST_OPTION_CALLEES.has(memberTarget.text);
-      if (isDirectTestCall || isOnlyTestCall) {
+      const callee = ts.skipOuterExpressions(node.expression);
+      const skipAccess = ts.isTaggedTemplateExpression(callee) ? null : findTestSkipAccess(callee);
+      reportTestSkipAccess(violations, source, normFile, node, skipAccess);
+      if (isOptionTestCallee(callee)) {
         for (const rawArg of node.arguments) {
-          const arg = unwrapExpr(rawArg);
+          const arg = ts.skipOuterExpressions(rawArg);
           if (!ts.isObjectLiteralExpression(arg)) continue;
           for (const prop of arg.properties) {
             if (
@@ -620,7 +642,7 @@ function runCli() {
     );
   }
 
-  // 3. 禁止测试代码使用 skip / todo / only（覆盖 tests/ 全部 .ts 文件）
+  // 3. 禁止测试代码使用 skip / todo / only / skipIf / runIf 及 .each 链变体（覆盖 tests/ 全部 .ts 文件）
   const testFiles = walkFiles(TESTS_DIR, (entry) => entry.endsWith(".ts"));
   for (const file of testFiles) {
     const rel = toPosix(path.relative(ROOT, file));

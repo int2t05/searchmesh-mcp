@@ -151,7 +151,7 @@ function runNpmPack(tmpDir) {
   const packArgs = ["pack", "--pack-destination", tmpDir];
   const execOpts = { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
 
-  if (npmExecPath && existsSync(npmExecPath)) {
+  if (npmExecPath && /npm-cli\.c?js$/i.test(npmExecPath) && existsSync(npmExecPath)) {
     execFileSync(process.execPath, [npmExecPath, ...packArgs], execOpts);
     return;
   }
@@ -249,13 +249,20 @@ async function main() {
   } finally {
     await client?.close().catch(() => undefined);
     await transport?.close().catch(() => undefined);
-    // 先断开软链再递归删除临时目录，避免误触主仓 node_modules
+    // 先断开软链/junction 再递归删除临时目录；若非 ENOENT 失败则放弃递归删除，避免误触主仓 node_modules
+    let linkRemoved = true;
     try {
       unlinkSync(nodeModulesLink);
-    } catch {
-      // 软链可能尚未创建
+    } catch (err) {
+      if (!(err && typeof err === "object" && "code" in err && err.code === "ENOENT")) {
+        linkRemoved = false;
+        console.error("smoke:pack cleanup failed to unlink node_modules:", err);
+        process.exitCode = 1;
+      }
     }
-    rmSync(tmpDir, { recursive: true, force: true });
+    if (linkRemoved) {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 }
 

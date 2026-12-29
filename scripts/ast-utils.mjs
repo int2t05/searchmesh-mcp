@@ -1,22 +1,8 @@
 // 静态 AST 表达式求值工具：供 check-docs.mjs 与 check-boundaries.mjs 复用，防括号/类型断言/拼接/模板字面量绕过。
 import ts from "typescript";
 
-export function unwrapExpr(expr) {
-  let cur = expr;
-  while (
-    ts.isParenthesizedExpression(cur) ||
-    ts.isAsExpression(cur) ||
-    ts.isTypeAssertionExpression(cur) ||
-    ts.isSatisfiesExpression(cur) ||
-    ts.isNonNullExpression(cur)
-  ) {
-    cur = cur.expression;
-  }
-  return cur;
-}
-
-export function staticValue(expr) {
-  const unwrapped = unwrapExpr(expr);
+function staticValue(expr) {
+  const unwrapped = ts.skipOuterExpressions(expr);
   if (ts.isNumericLiteral(unwrapped)) return Number(unwrapped.text);
   if (unwrapped.kind === ts.SyntaxKind.TrueKeyword) return true;
   if (unwrapped.kind === ts.SyntaxKind.FalseKeyword) return false;

@@ -570,6 +570,11 @@ describe("upsertPrComment", () => {
         status: 200,
         json: () =>
           new Promise<unknown>((_resolve, reject) => {
+            if (signal?.aborted) {
+              bodySignalAborted = true;
+              reject(new Error("body aborted by timeout"));
+              return;
+            }
             signal?.addEventListener(
               "abort",
               () => {
