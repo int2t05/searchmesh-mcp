@@ -1,6 +1,6 @@
 # CODING_STANDARDS.md
 
-> 专供 `code-review` 的 Standards 轴读取。仅保留需要判断力的规则；能确定性拦截的规则下沉进 ESLint、`tsconfig.json` 或 `scripts/check-docs.mjs`。
+> 专供 `code-review` 的 Standards 轴与云端 `llm-review` 读取。仅保留需要判断力的规则；能确定性拦截的规则下沉进 [eslint.config.js](./eslint.config.js)、[tsconfig.json](./tsconfig.json) 与 [scripts/check-docs.mjs](./scripts/check-docs.mjs)。
 
 ## 1. 架构与安全边界
 
@@ -15,12 +15,14 @@
 - 默认启用 `strict`、`noImplicitAny`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`。
 - 公共契约、Provider 接口与 MCP 工具输入输出 schema 显式标注类型；简单局部函数可依赖类型推断。
 - 禁用 `any`（ESLint 已拦截）；外部 API JSON 响应在 Provider 边界校验/窄化后再进入核心层。
+- 使用测试替身时，确认断言依赖被测操作产生的状态变化，预置结果不能让缺失的操作通过测试。
 
 ## 3. 注释与 Anti-slop
 
 - 注释默认用简洁中文，只解释非显而易见的意图、外部引擎 quirk 与约束，不复述代码字面含义。
+- 涉及历史权衡或难以回滚的决策，写入 `docs/adr/`。
 - 禁止投机抽象、无意义包装层与冗余防御分支；把 workaround 注释视为重构信号。
-- 安全与边界修复的回归测试须可证伪（撤回修复分支后测试必红），禁止只验证 stub 自身回显的假阳性断言。
+- 安全与边界修复的回归测试须可证伪（撤回修复分支后测试必红），禁止静默 `skip`/`todo`/`only`（`check:docs` AST 已拦截）或只验证 stub 自身回显的假阳性断言。
 
 ## 4. 纯净审计（PR 前必扫，同步 PR 模板）
 

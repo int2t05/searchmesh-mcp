@@ -1,10 +1,11 @@
-// 确定性规范检查：校验 Markdown 相对死链、已退役标识与 doc/impl 双向一致性（随 verify 必跑）
+// 确定性规范检查：校验 Markdown 相对死链、过程性文档、已退役标识、测试 skip/todo/only 与 doc/impl 双向一致性（随 verify 必跑）
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const ROOT = process.cwd();
-const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage"]);
+const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets"]);
 const RETIRED_TOKENS = ["degraded_reason", "核心业务功能尚未实现"];
 
 const ARCH_DOC = path.join(ROOT, "docs", "architecture.md");
@@ -14,19 +15,33 @@ const PACKAGE_JSON = path.join(ROOT, "package.json");
 const SERVER_FILE = path.join(ROOT, "src", "server.ts");
 const ADR_DIR = path.join(ROOT, "docs", "adr");
 const ADR_README = path.join(ADR_DIR, "README.md");
+const TESTS_DIR = path.join(ROOT, "tests");
 
 const ADR_FILE_PATTERN = /^\d{4}-.+\.md$/;
 const LINK_PATTERN = /\[[^\]]*\]\(([^)]+)\)/g;
+// docs/ 仅保留正式长期文档，拦截常见过程性文件名
+const PROCESS_DOC_PATTERN = /(^|[-_.])(plan|spec|ticket|todo|wip|notes)([-_.]|\.md$)/i;
 
-function walkMarkdown(dir) {
+const TEST_SKIP_RECEIVERS = new Set(["test", "it", "describe", "suite", "t"]);
+const TEST_OPTION_CALLEES = new Set(["test", "it", "describe", "suite"]);
+const TEST_SKIP_KEYS = new Set(["skip", "todo"]);
+const TEST_CHAIN_WRAPPERS = new Set(["call", "apply", "bind", "only", "concurrent"]);
+const NO_TEST_SKIP_HINT = "严禁静默跳过或聚焦单个测试";
+
+function toPosix(filePath) {
+  return filePath.split("\\").join("/");
+}
+
+function walkFiles(dir, predicate) {
+  if (!existsSync(dir)) return [];
   const results = [];
   for (const entry of readdirSync(dir)) {
     if (IGNORE_DIRS.has(entry)) continue;
     const full = path.join(dir, entry);
     const stat = statSync(full);
     if (stat.isDirectory()) {
-      results.push(...walkMarkdown(full));
-    } else if (entry.endsWith(".md")) {
+      results.push(...walkFiles(full, predicate));
+    } else if (predicate(entry)) {
       results.push(full);
     }
   }
@@ -187,7 +202,10 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
       if (seenSeparator) break;
       continue;
     }
-    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
     if (cells.length === 0) continue;
     if (!seenHeader) {
       seenHeader = true;
@@ -229,7 +247,218 @@ function readStringLiteral(node) {
   return null;
 }
 
-function extractConfigEnvVars(source) {
+function unwrapExpr(expr) {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isTypeAssertionExpression(cur) ||
+    ts.isSatisfiesExpression(cur) ||
+    ts.isNonNullExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function staticValue(expr) {
+  const unwrapped = unwrapExpr(expr);
+  if (ts.isNumericLiteral(unwrapped)) return Number(unwrapped.text);
+  if (unwrapped.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (unwrapped.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (unwrapped.kind === ts.SyntaxKind.NullKeyword) return null;
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = staticValue(unwrapped.left);
+    const right = staticValue(unwrapped.right);
+    return left === undefined || right === undefined ? undefined : left + right;
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    let text = unwrapped.head.text;
+    for (const span of unwrapped.templateSpans) {
+      const value = staticValue(span.expression);
+      if (value === undefined) return undefined;
+      text += value + span.literal.text;
+    }
+    return text;
+  }
+  return undefined;
+}
+
+function staticString(expr) {
+  const value = staticValue(expr);
+  return typeof value === "string" ? value : null;
+}
+
+function getMemberAccess(node) {
+  const unwrapped = unwrapExpr(node);
+  if (ts.isPropertyAccessExpression(unwrapped)) {
+    return { target: unwrapped.expression, name: unwrapped.name.text };
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    const name = staticString(unwrapped.argumentExpression);
+    if (name !== null) return { target: unwrapped.expression, name };
+  }
+  return null;
+}
+
+function propNameText(name) {
+  if (ts.isComputedPropertyName(name)) {
+    return staticString(name.expression);
+  }
+  if (
+    ts.isIdentifier(name) ||
+    ts.isStringLiteral(name) ||
+    ts.isNoSubstitutionTemplateLiteral(name)
+  ) {
+    return name.text;
+  }
+  return null;
+}
+
+function lineOfNode(source, node) {
+  return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+}
+
+/** 校验 docs/ 下文档命名，拦截过程性文档（过程契约应放 GitHub Issues）。 */
+export function checkProcessDocPath(relPath) {
+  const norm = toPosix(relPath);
+  if (!norm.startsWith("docs/")) return [];
+  const base = path.posix.basename(norm);
+  if (PROCESS_DOC_PATTERN.test(base)) {
+    return [`[process-doc] ${norm}: 疑似过程性文档，请改放 GitHub Issues`];
+  }
+  return [];
+}
+
+/** 剥离 .call / .apply / .bind / .only / .concurrent 包装，提取内层 test/it/describe/suite/t 的 skip/todo 及测试入口的 only。 */
+function findTestSkipAccess(callee) {
+  let cur = getMemberAccess(callee);
+  let matched = null;
+  while (cur !== null) {
+    const target = unwrapExpr(cur.target);
+    if (cur.name === "only" || TEST_SKIP_KEYS.has(cur.name)) {
+      matched = matched ?? cur.name;
+      const allowedReceivers = matched === "only" ? TEST_OPTION_CALLEES : TEST_SKIP_RECEIVERS;
+      if (ts.isIdentifier(target) && allowedReceivers.has(target.text)) {
+        return { receiver: target.text, key: matched };
+      }
+      cur = getMemberAccess(target);
+      continue;
+    }
+    if (TEST_CHAIN_WRAPPERS.has(cur.name)) {
+      if (matched !== null) {
+        const allowedReceivers = matched === "only" ? TEST_OPTION_CALLEES : TEST_SKIP_RECEIVERS;
+        if (ts.isIdentifier(target) && allowedReceivers.has(target.text)) {
+          return { receiver: target.text, key: matched };
+        }
+      }
+      cur = getMemberAccess(target);
+      continue;
+    }
+    break;
+  }
+  return null;
+}
+
+/**
+ * 基于 TypeScript AST 禁止测试代码出现 skip / todo / only：
+ * - 拦截 test/it/describe/suite/t 的 .skip() / .todo() 及 test/it/describe/suite 的 .only()
+ *   （含括号、可选链、静态下标与 .call/.apply/.bind/.only 链式调用）；
+ * - 拦截 test/it/describe/suite 及其 .only 变体选项对象中的 skip / todo / only 属性。
+ */
+export function checkNoTestSkips(file, code) {
+  const normFile = toPosix(file);
+  const source = ts.createSourceFile(normFile, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations = [];
+
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapExpr(node.expression);
+      const skipAccess = findTestSkipAccess(callee);
+      if (skipAccess?.key === "only") {
+        violations.push(
+          `[no-test-only] ${normFile}:${lineOfNode(source, node)} 禁止聚焦测试 ${skipAccess.receiver}.only()`,
+        );
+      } else if (skipAccess !== null) {
+        violations.push(
+          `[no-test-skip] ${normFile}:${lineOfNode(source, node)} 禁止使用 ${skipAccess.receiver}.${skipAccess.key}()，${NO_TEST_SKIP_HINT}`,
+        );
+      }
+      const member = getMemberAccess(callee);
+      const memberTarget = member !== null ? unwrapExpr(member.target) : null;
+      const isDirectTestCall = ts.isIdentifier(callee) && TEST_OPTION_CALLEES.has(callee.text);
+      const isOnlyTestCall =
+        member !== null &&
+        member.name === "only" &&
+        memberTarget !== null &&
+        ts.isIdentifier(memberTarget) &&
+        TEST_OPTION_CALLEES.has(memberTarget.text);
+      if (isDirectTestCall || isOnlyTestCall) {
+        for (const rawArg of node.arguments) {
+          const arg = unwrapExpr(rawArg);
+          if (!ts.isObjectLiteralExpression(arg)) continue;
+          for (const prop of arg.properties) {
+            if (
+              !(ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) ||
+              !prop.name
+            ) {
+              continue;
+            }
+            const key = propNameText(prop.name);
+            if (key === "only") {
+              violations.push(
+                `[no-test-only] ${normFile}:${lineOfNode(source, prop)} 禁止在测试选项中使用 only`,
+              );
+            } else if (key !== null && TEST_SKIP_KEYS.has(key)) {
+              violations.push(
+                `[no-test-skip] ${normFile}:${lineOfNode(source, prop)} 禁止在测试选项中使用 ${key}，${NO_TEST_SKIP_HINT}`,
+              );
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(source);
+  return violations;
+}
+
+/** 校验单个 Markdown 文件中的已退役标识与相对死链（跳过 fenced/inline code）。 */
+export function checkMarkdownContent(relPath, content, baseDir, pathExists = existsSync) {
+  const normRel = toPosix(relPath);
+  const errors = [];
+
+  for (const token of RETIRED_TOKENS) {
+    if (content.includes(token)) {
+      errors.push(`${normRel}: contains retired token "${token}"`);
+    }
+  }
+
+  const withoutCode = stripInlineCode(stripFencedCode(content));
+  LINK_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = LINK_PATTERN.exec(withoutCode)) !== null) {
+    const rawTarget = match[1].trim();
+    if (isExternalOrAnchorLink(rawTarget)) continue;
+    const targetPath = rawTarget.split("#")[0];
+    if (!targetPath) continue;
+    const resolved = path.resolve(baseDir, targetPath);
+    if (!pathExists(resolved)) {
+      errors.push(`${normRel}: broken relative link "${rawTarget}"`);
+    }
+  }
+  return errors;
+}
+
+export function extractConfigEnvVars(source) {
   const sourceFile = ts.createSourceFile(
     "src/core/config.ts",
     source,
@@ -278,7 +507,7 @@ function extractConfigEnvVars(source) {
   return vars;
 }
 
-function extractRegisteredTools(source) {
+export function extractRegisteredTools(source) {
   const sourceFile = ts.createSourceFile(
     "src/server.ts",
     source,
@@ -307,7 +536,7 @@ function extractRegisteredTools(source) {
   return tools;
 }
 
-function extractMetaVersion(source) {
+export function extractMetaVersion(source) {
   const sourceFile = ts.createSourceFile(
     "src/core/meta.ts",
     source,
@@ -335,8 +564,9 @@ function extractMetaVersion(source) {
   return version;
 }
 
-function extractIndexedAdrs(readmeContent) {
+export function extractIndexedAdrs(readmeContent, adrDir = ADR_DIR) {
   const indexed = new Set();
+  const resolvedAdrDir = path.resolve(adrDir);
   const withoutCode = stripInlineCode(stripFencedCode(readmeContent));
   LINK_PATTERN.lastIndex = 0;
 
@@ -346,110 +576,112 @@ function extractIndexedAdrs(readmeContent) {
     if (isExternalOrAnchorLink(rawTarget)) continue;
     const targetPath = rawTarget.split("#")[0];
     if (!targetPath) continue;
-    const resolved = path.resolve(ADR_DIR, targetPath);
+    const resolved = path.resolve(resolvedAdrDir, targetPath);
     const base = path.basename(resolved);
-    if (path.dirname(resolved) === ADR_DIR && ADR_FILE_PATTERN.test(base)) {
+    if (path.dirname(resolved) === resolvedAdrDir && ADR_FILE_PATTERN.test(base)) {
       indexed.add(base);
     }
   }
   return indexed;
 }
 
-const errors = [];
+function runCli() {
+  const errors = [];
 
-// 1. Markdown 相对死链与已退役标识校验
-for (const file of walkMarkdown(ROOT)) {
-  const rel = path.relative(ROOT, file);
-  const content = readFileSync(file, "utf8");
+  // 1. Markdown 相对死链、过程性文档命名与已退役标识校验
+  const mdFiles = walkFiles(ROOT, (entry) => entry.endsWith(".md"));
+  for (const file of mdFiles) {
+    const rel = path.relative(ROOT, file);
+    const content = readFileSync(file, "utf8");
+    errors.push(...checkProcessDocPath(rel));
+    errors.push(...checkMarkdownContent(rel, content, path.dirname(file)));
+  }
 
-  for (const token of RETIRED_TOKENS) {
-    if (content.includes(token)) {
-      errors.push(`${rel}: contains retired token "${token}"`);
+  // 2. doc/impl 双向一致性校验
+  const archContent = readFileSync(ARCH_DOC, "utf8");
+
+  // 2a. 环境变量契约双向对齐
+  const configEnvVars = extractConfigEnvVars(readFileSync(CONFIG_FILE, "utf8"));
+  const envSection = extractSection(archContent, "## 环境变量契约");
+  if (envSection === null) {
+    errors.push('docs/architecture.md: missing section "## 环境变量契约"');
+  } else {
+    const docEnvVars = extractFirstColumnCodeTokens(envSection, /^[A-Z][A-Z0-9_]+$/);
+    if (configEnvVars.size === 0) {
+      errors.push("src/core/config.ts: extracted 0 environment variables (check extractor pattern)");
     }
-  }
-
-  // 跳过 fenced code block 与行内反引号，避免把示例链接误报为死链
-  const withoutCode = stripInlineCode(stripFencedCode(content));
-  LINK_PATTERN.lastIndex = 0;
-  let match;
-  while ((match = LINK_PATTERN.exec(withoutCode)) !== null) {
-    const rawTarget = match[1].trim();
-    if (isExternalOrAnchorLink(rawTarget)) continue;
-    const targetPath = rawTarget.split("#")[0];
-    if (!targetPath) continue;
-    const resolved = path.resolve(path.dirname(file), targetPath);
-    if (!existsSync(resolved)) {
-      errors.push(`${rel}: broken relative link "${rawTarget}"`);
+    if (docEnvVars.size === 0) {
+      errors.push('docs/architecture.md: extracted 0 environment variables from "## 环境变量契约"');
     }
+    diffSets(
+      "env contract",
+      "src/core/config.ts",
+      configEnvVars,
+      "docs/architecture.md",
+      docEnvVars,
+      errors,
+    );
   }
-}
 
-// 2. doc/impl 双向一致性校验
-const archContent = readFileSync(ARCH_DOC, "utf8");
-
-// 2a. 环境变量契约双向对齐
-const configEnvVars = extractConfigEnvVars(readFileSync(CONFIG_FILE, "utf8"));
-const envSection = extractSection(archContent, "## 环境变量契约");
-if (envSection === null) {
-  errors.push('docs/architecture.md: missing section "## 环境变量契约"');
-} else {
-  const docEnvVars = extractFirstColumnCodeTokens(envSection, /^[A-Z][A-Z0-9_]+$/);
-  if (configEnvVars.size === 0) {
-    errors.push("src/core/config.ts: extracted 0 environment variables (check extractor pattern)");
+  // 2b. MCP 工具集合双向对齐
+  const serverTools = extractRegisteredTools(readFileSync(SERVER_FILE, "utf8"));
+  const toolsSection = extractSection(archContent, "## 对外 MCP 工具面");
+  if (toolsSection === null) {
+    errors.push('docs/architecture.md: missing section "## 对外 MCP 工具面"');
+  } else {
+    const docTools = extractFirstColumnCodeTokens(toolsSection, /^[a-z0-9_]+$/);
+    if (serverTools.size === 0) {
+      errors.push("src/server.ts: extracted 0 registered MCP tools (check extractor pattern)");
+    }
+    if (docTools.size === 0) {
+      errors.push('docs/architecture.md: extracted 0 MCP tools from "## 对外 MCP 工具面"');
+    }
+    diffSets("MCP tools", "src/server.ts", serverTools, "docs/architecture.md", docTools, errors);
   }
-  if (docEnvVars.size === 0) {
-    errors.push('docs/architecture.md: extracted 0 environment variables from "## 环境变量契约"');
-  }
-  diffSets("env contract", "src/core/config.ts", configEnvVars, "docs/architecture.md", docEnvVars, errors);
-}
 
-// 2b. MCP 工具集合双向对齐
-const serverTools = extractRegisteredTools(readFileSync(SERVER_FILE, "utf8"));
-const toolsSection = extractSection(archContent, "## 对外 MCP 工具面");
-if (toolsSection === null) {
-  errors.push('docs/architecture.md: missing section "## 对外 MCP 工具面"');
-} else {
-  const docTools = extractFirstColumnCodeTokens(toolsSection, /^[a-z0-9_]+$/);
-  if (serverTools.size === 0) {
-    errors.push("src/server.ts: extracted 0 registered MCP tools (check extractor pattern)");
-  }
-  if (docTools.size === 0) {
-    errors.push('docs/architecture.md: extracted 0 MCP tools from "## 对外 MCP 工具面"');
-  }
-  diffSets("MCP tools", "src/server.ts", serverTools, "docs/architecture.md", docTools, errors);
-}
+  // 2c. ADR 索引双向对齐
+  const adrFiles = new Set(readdirSync(ADR_DIR).filter((entry) => ADR_FILE_PATTERN.test(entry)));
+  const indexedAdrs = extractIndexedAdrs(readFileSync(ADR_README, "utf8"));
+  diffSets("ADR index", "docs/adr/", adrFiles, "docs/adr/README.md", indexedAdrs, errors);
 
-// 2c. ADR 索引双向对齐
-const adrFiles = new Set(
-  readdirSync(ADR_DIR).filter((entry) => ADR_FILE_PATTERN.test(entry)),
-);
-const indexedAdrs = extractIndexedAdrs(readFileSync(ADR_README, "utf8"));
-diffSets("ADR index", "docs/adr/", adrFiles, "docs/adr/README.md", indexedAdrs, errors);
+  // 2d. 版本号单点一致性校验（package.json vs src/core/meta.ts）
+  const pkgJson = JSON.parse(readFileSync(PACKAGE_JSON, "utf8"));
+  const packageVersion = typeof pkgJson.version === "string" ? pkgJson.version : null;
+  const metaVersion = extractMetaVersion(readFileSync(META_FILE, "utf8"));
+  if (!packageVersion) {
+    errors.push('package.json: missing string field "version"');
+  }
+  if (!metaVersion) {
+    errors.push("src/core/meta.ts: missing exported PACKAGE_VERSION string literal");
+  }
+  if (packageVersion && metaVersion && packageVersion !== metaVersion) {
+    errors.push(
+      `version mismatch: package.json has "${packageVersion}", src/core/meta.ts has "${metaVersion}"`,
+    );
+  }
 
-// 2d. 版本号单点一致性校验（package.json vs src/core/meta.ts）
-const pkgJson = JSON.parse(readFileSync(PACKAGE_JSON, "utf8"));
-const packageVersion = typeof pkgJson.version === "string" ? pkgJson.version : null;
-const metaVersion = extractMetaVersion(readFileSync(META_FILE, "utf8"));
-if (!packageVersion) {
-  errors.push("package.json: missing string field \"version\"");
-}
-if (!metaVersion) {
-  errors.push("src/core/meta.ts: missing exported PACKAGE_VERSION string literal");
-}
-if (packageVersion && metaVersion && packageVersion !== metaVersion) {
-  errors.push(
-    `version mismatch: package.json has "${packageVersion}", src/core/meta.ts has "${metaVersion}"`,
+  // 3. 禁止测试代码使用 skip / todo / only（覆盖 tests/ 全部 .ts 文件）
+  const testFiles = walkFiles(TESTS_DIR, (entry) => entry.endsWith(".ts"));
+  for (const file of testFiles) {
+    const rel = toPosix(path.relative(ROOT, file));
+    errors.push(...checkNoTestSkips(rel, readFileSync(file, "utf8")));
+  }
+
+  if (errors.length > 0) {
+    console.error("Spec/doc checks failed:");
+    for (const err of errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(
+    `check:docs OK (version=${packageVersion}, env=${configEnvVars.size}, tools=${serverTools.size}, adrs=${adrFiles.size}, tests=${testFiles.length})`,
   );
 }
 
-if (errors.length > 0) {
-  console.error("Spec/doc checks failed:");
-  for (const err of errors) {
-    console.error(`  - ${err}`);
-  }
-  process.exit(1);
+const isMain =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  runCli();
 }
-
-console.log(
-  `check:docs OK (version=${packageVersion}, env=${configEnvVars.size}, tools=${serverTools.size}, adrs=${adrFiles.size})`,
-);

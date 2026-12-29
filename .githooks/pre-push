@@ -1,3 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env sh
+# 推送前执行轻量静态校验（完整门禁 npm run verify 在 PR 交付前与 CI 执行）
 set -e
-npm run verify
+npm run check:docs
+npm run lint
+npm run typecheck

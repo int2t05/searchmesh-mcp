@@ -1,0 +1,35 @@
+name: Bug Report
+description: 反馈 searchmesh-mcp 的报错、兼容性、路由或代理问题
+title: "fix: "
+labels: ["bug", "needs-human"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 现象与期望行为
+      description: 清晰描述发生了什么，以及你期望的行为是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现
+      placeholder: |
+        1. 配置…
+        2. 调用工具…
+        3. 出现…
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境信息
+      description: Node 版本 / searchmesh-mcp 版本 / MCP 客户端 / 相关 Provider / 操作系统
+      placeholder: "例如：Node 24.x / searchmesh-mcp <version> / Claude Desktop / exa / Windows 11"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 错误日志或输出（切勿粘贴 API Key）
+      description: 可附脱敏后的工具返回或 stderr 报错信息。

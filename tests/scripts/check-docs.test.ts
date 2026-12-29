@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+import {
+  checkMarkdownContent,
+  checkNoTestSkips,
+  checkProcessDocPath,
+  extractConfigEnvVars,
+  extractIndexedAdrs,
+  extractMetaVersion,
+  extractRegisteredTools,
+} from "../../scripts/check-docs.mjs";
+
+describe("checkProcessDocPath", () => {
+  it("blocks process-oriented filenames under docs/", () => {
+    const blocked = [
+      "docs/plan.md",
+      "docs/routing-spec.md",
+      "docs/auth_ticket.md",
+      "docs/todo.md",
+      "docs/wip-notes.md",
+      "docs/design.notes.md",
+    ];
+    for (const file of blocked) {
+      const errors = checkProcessDocPath(file);
+      expect(errors, `expected block for ${file}`).toHaveLength(1);
+      expect(errors[0]).toMatch(/\[process-doc\]/);
+    }
+  });
+
+  it("allows permanent docs and paths outside docs/", () => {
+    const allowed = [
+      "docs/architecture.md",
+      "docs/adr/0001-minimal-tool-surface-and-fallback-first.md",
+      "docs/adr/README.md",
+      "README.md",
+      "AGENTS.md",
+      "notes.md",
+    ];
+    for (const file of allowed) {
+      expect(checkProcessDocPath(file), `expected allow for ${file}`).toEqual([]);
+    }
+  });
+});
+
+describe("checkNoTestSkips (AST)", () => {
+  it("detects skip/todo/only calls across wrappers and static element access", () => {
+    const skipCases = [
+      'it.skip("x", () => {});',
+      'test.todo("x");',
+      'describe.skip("s", () => {});',
+      'suite?.["skip"]("s", () => {});',
+      't.skip("subtest");',
+      'it.skip.call(null, "x", () => {});',
+      'test.skip.bind(null)("x", () => {});',
+      'it.concurrent.skip("x", () => {});',
+      'it.only.skip("x", () => {});',
+    ];
+    for (const code of skipCases) {
+      const errors = checkNoTestSkips("tests/sample.test.ts", code);
+      expect(errors, `expected skip violation for ${code}`).toHaveLength(1);
+      expect(errors[0]).toMatch(/\[no-test-skip\]/);
+    }
+
+    const onlyCases = [
+      'it.only("x", () => {});',
+      'test.only("x", () => {});',
+      'describe["only"]("s", () => {});',
+      'it.only.apply(null, ["x", () => {}]);',
+      'test.concurrent.only("x", () => {});',
+    ];
+    for (const code of onlyCases) {
+      const errors = checkNoTestSkips("tests/sample.test.ts", code);
+      expect(errors, `expected only violation for ${code}`).toHaveLength(1);
+      expect(errors[0]).toMatch(/\[no-test-only\]/);
+    }
+  });
+
+  it("detects skip/todo/only properties inside test option objects", () => {
+    const bad = [
+      'it("x", { skip: true }, () => {});',
+      'test("x", { ["todo"]: true }, () => {});',
+      'describe("s", ({ only: true }) as { only: boolean }, () => {});',
+      'it.only("x", { skip: true }, () => {});',
+    ];
+    for (const code of bad) {
+      const errors = checkNoTestSkips("tests/opts.test.ts", code);
+      expect(errors.length, `expected option violation for ${code}`).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("ignores mentions in comments, strings, templates, and non-test objects", () => {
+    const code = [
+      '// it.skip("comment", () => {})',
+      '/* describe.only("block", () => {}) */',
+      'const s = "test.todo()";',
+      "const t = `it.only()`;",
+      'sanitizeProviderExtras({ only: undefined }, ["secret"]);',
+      'obj.skip("not a test");',
+    ].join("\n");
+    expect(checkNoTestSkips("tests/clean.test.ts", code)).toEqual([]);
+  });
+});
+
+describe("checkMarkdownContent", () => {
+  it("flags retired tokens and broken relative links while skipping code spans", () => {
+    const md = [
+      "See [broken](./missing.md) and [ok](./exists.md).",
+      "Ignore `[code](./missing-in-inline.md)` and https://example.com.",
+      "```md",
+      "[fence](./missing-in-fence.md)",
+      "```",
+      "Retired: degraded_reason",
+    ].join("\n");
+    const errors = checkMarkdownContent(
+      "docs/sample.md",
+      md,
+      "/virtual/docs",
+      (target) => target.endsWith("exists.md"),
+    );
+    expect(errors).toEqual([
+      'docs/sample.md: contains retired token "degraded_reason"',
+      'docs/sample.md: broken relative link "./missing.md"',
+    ]);
+  });
+});
+
+describe("doc/impl extractors", () => {
+  it("extracts env vars, MCP tools, package version, and ADR links", () => {
+    const configSrc = [
+      'const a = readOptionalString(env, "EXA_API_KEY");',
+      'const b = env["TAVILY_API_KEY"];',
+      "const c = env.BRAVE_API_KEY;",
+    ].join("\n");
+    expect([...extractConfigEnvVars(configSrc)].sort()).toEqual([
+      "BRAVE_API_KEY",
+      "EXA_API_KEY",
+      "TAVILY_API_KEY",
+    ]);
+
+    const serverSrc = [
+      'server.registerTool("web_search", {});',
+      'server.registerTool("web_fetch", {});',
+    ].join("\n");
+    expect([...extractRegisteredTools(serverSrc)].sort()).toEqual(["web_fetch", "web_search"]);
+
+    expect(extractMetaVersion('export const PACKAGE_VERSION = "0.2.0";')).toBe("0.2.0");
+
+    const adrDir = "/virtual/docs/adr";
+    const readme = [
+      "- [0001](0001-minimal-tool-surface-and-fallback-first.md)",
+      "- `[0002](0002-ignored.md)`",
+      "- [arch](../architecture.md)",
+    ].join("\n");
+    expect([...extractIndexedAdrs(readme, adrDir)]).toEqual([
+      "0001-minimal-tool-surface-and-fallback-first.md",
+    ]);
+  });
+});

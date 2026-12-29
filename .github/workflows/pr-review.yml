@@ -1,0 +1,51 @@
+name: PR LLM Review
+
+on:
+  # 使用 pull_request_target 才能在 fork PR 上读取仓库 Secrets；工作流始终来自默认分支。
+  # 安全约束：只检出受信的 base 提交，PR 提交仅经 refs/pull/<n>/head 拉取为 diff 数据，
+  # 绝不检出或执行 PR 中的任何脚本与配置。
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  llm-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch PR head
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Run LLM review
+        env:
+          LLM_REVIEW_API_KEY: ${{ secrets.LLM_REVIEW_API_KEY }}
+          LLM_REVIEW_BASE_URL: ${{ secrets.LLM_REVIEW_BASE_URL }}
+          LLM_REVIEW_MODEL: ${{ secrets.LLM_REVIEW_MODEL }}
+          LLM_REVIEW_REASONING_EFFORT: low
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node scripts/ci-llm-review.mjs

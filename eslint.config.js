@@ -3,11 +3,11 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "coverage/**"],
+    ignores: ["dist/**", "node_modules/**", "coverage/**", "release-assets/**"],
   },
   js.configs.recommended,
   {
-    files: ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"],
+    files: ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.d.mts", "vitest.config.ts"],
     extends: [...tseslint.configs.recommendedTypeChecked],
     languageOptions: {
       parserOptions: {
@@ -28,8 +28,13 @@ export default tseslint.config(
     extends: [...tseslint.configs.recommended],
     languageOptions: {
       globals: {
+        AbortController: "readonly",
+        clearTimeout: "readonly",
         console: "readonly",
+        fetch: "readonly",
         process: "readonly",
+        setTimeout: "readonly",
+        URL: "readonly",
       },
     },
   },

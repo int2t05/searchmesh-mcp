@@ -1,0 +1,39 @@
+name: Spec / Feature
+description: 需求规格、架构设计或功能拆解
+labels: ["spec"]
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景与痛点（Why）
+      description: 说明现状问题、约束或业务动机。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 目标与验收标准
+      placeholder: |
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: Out of Scope
+      placeholder: |
+        - 
+  - type: textarea
+    id: seam
+    attributes:
+      label: 测试 Seam（窄接口）
+      description: 列出验证行为所穿过的模块边界或契约。
+      placeholder: |
+        - 
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 依赖 / 阻塞关系
+      placeholder: |
+        - Blocked by:
+        - Blocks:

@@ -1,0 +1,24 @@
+name: Feature Request
+description: 提出新 Provider、路由能力或工具链改进建议
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 场景与痛点
+      description: 你在搜索或抓取聚合中遇到了什么问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 你希望 searchmesh-mcp 如何支持或改善？
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案或参考（可选）
+      description: 相关文档、上游接口说明或补充背景。

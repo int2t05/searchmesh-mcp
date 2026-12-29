@@ -112,12 +112,14 @@
 运行环境要求 Node `>= 20.19.0`。
 
 ```bash
-npm install
+npm ci
+cp .env.example .env # 可选：仅作参考（服务不自动读取 .env，需用 node --env-file=.env 或 MCP env 注入）
+git config core.hooksPath .githooks # 启用 pre-push 轻量静态校验
 npm run verify
 npm run check:audit
 ```
 
-`npm run verify` 包含：`check:docs`（Markdown 相对死链、已退役标识、版本与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/`、`tests/` 与 `vitest.config.ts`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio`、CJS `linkedom`、代理与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单、运行时依赖边界与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
+`npm run verify` 包含：`check:docs`（Markdown 相对死链、过程性文档拦截、已退役标识、测试 `skip`/`todo`/`only` AST 禁令、版本与 doc/impl 双向一致性校验）、类型感知 `lint`（零警告）、`typecheck`（含 `src/`、`tests/`、`scripts/**/*.d.mts` 与 `vitest.config.ts`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio`、CJS `linkedom`、代理与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单、运行时依赖边界与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
 
 ## 真实渠道冒烟验证（可选）
 

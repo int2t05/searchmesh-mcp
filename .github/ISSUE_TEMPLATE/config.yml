@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 架构与文档
+    url: https://github.com/int2t05/searchmesh-mcp/tree/main/docs
+    about: 查看 searchmesh-mcp 的架构概览、环境变量契约与 ADR 记录
+  - name: 安全漏洞私密上报
+    url: https://github.com/int2t05/searchmesh-mcp/security/advisories/new
+    about: 发现 SSRF 绕过、凭证泄露或高危依赖漏洞时请私密上报
