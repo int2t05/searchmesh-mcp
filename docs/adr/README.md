@@ -6,7 +6,7 @@
 2. **无上下文会困惑**：只看代码看不出当年为什么这样选择；
 3. **存在真实权衡**：至少有两个合理方案，需要记录被否决项与原因。
 
-其余代码偏好写入 [CODING_STANDARDS.md](../../CODING_STANDARDS.md)，机械规则下沉进 ESLint 或 `scripts/check-docs.mjs`。
+其余代码偏好写入 [CODING_STANDARDS.md](../../CODING_STANDARDS.md)，机械规则下沉进 ESLint、`scripts/check-docs.mjs` 或 `scripts/check-boundaries.mjs`。
 
 ## 索引
 

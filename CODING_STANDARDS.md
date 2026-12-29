@@ -1,6 +1,8 @@
 # CODING_STANDARDS.md
 
-> 专供 `code-review` 的 Standards 轴与云端 `llm-review` 读取。仅保留需要判断力的规则；能确定性拦截的规则下沉进 [eslint.config.js](./eslint.config.js)、[tsconfig.json](./tsconfig.json) 与 [scripts/check-docs.mjs](./scripts/check-docs.mjs)。
+> 专供 `code-review` 的 Standards 轴与云端 `llm-review` 读取。仅保留需要判断力的规则；能确定性拦截的规则下沉进 [eslint.config.js](./eslint.config.js)、[tsconfig.json](./tsconfig.json)、[scripts/check-docs.mjs](./scripts/check-docs.mjs) 与 [scripts/check-boundaries.mjs](./scripts/check-boundaries.mjs)。
+
+`npm run verify` 依次执行 `check:docs` → `check:boundaries` → `lint`（零警告）→ `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`。依赖审计单独运行 `npm run check:audit`。
 
 ## 1. 架构与安全边界
 
