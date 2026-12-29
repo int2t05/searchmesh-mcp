@@ -6,8 +6,7 @@ import { z } from "zod";
 import type { SearchMesh } from "../src/core/mesh.js";
 import { PACKAGE_NAME, PACKAGE_VERSION } from "../src/core/meta.js";
 import { ProviderRegistry } from "../src/core/registry.js";
-import type { DnsLookupFn } from "../src/core/ssrf.js";
-import type { FetchLike } from "../src/core/types.js";
+import type { DnsLookupFn, FetchLike } from "../src/core/types.js";
 import { createMcpServer, createSearchMesh, type CreateSearchMeshOptions } from "../src/server.js";
 
 const PUBLIC_LOOKUP: DnsLookupFn = () =>

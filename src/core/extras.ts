@@ -1,7 +1,7 @@
 /**
  * Provider 扩展选项规范化、原型污染防护与 extras 脱敏截断工具。
  */
-import { redactSecrets } from "./errors.js";
+import { redactSecrets, truncateText } from "./errors.js";
 import { isPlainObject } from "./http.js";
 import type { ProviderOptionsMap } from "./types.js";
 import { compareCodeUnits } from "./url.js";
@@ -11,29 +11,6 @@ export const DEFAULT_MAX_EXTRAS_STRING_LENGTH = 4_000;
 
 const TRUNCATION_FLAG_KEY = "extras_truncated";
 const FORBIDDEN_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-export function truncateText(text: string, maxChars: number): string {
-  if (maxChars <= 0) {
-    return "";
-  }
-  if (text.length <= maxChars) {
-    return text;
-  }
-  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
-}
-
-export function redactAndTruncate(
-  raw: string,
-  maxChars: number,
-  secrets: readonly string[],
-): string | undefined {
-  // 先脱敏再截断，避免密钥跨适配器截断边界泄露前缀。
-  const cleaned = redactSecrets(raw, secrets).trim();
-  if (cleaned.length === 0 || maxChars <= 0) {
-    return undefined;
-  }
-  return truncateText(cleaned, maxChars);
-}
 
 function shrinkString(text: string): string {
   if (text.length <= 4) {

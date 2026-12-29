@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
 import { DEFAULT_USER_AGENT } from "../../src/core/meta.js";
-import type { DnsLookupFn } from "../../src/core/ssrf.js";
 import {
   DEFAULT_CONFIG_VALUES,
   DEFAULT_FETCH_ORDER,
   DEFAULT_SEARCH_ORDER,
+  type DnsLookupFn,
   type FetchLike,
   type ProviderContext,
   type SearchMeshConfig,
@@ -623,7 +623,10 @@ describe("ReadabilityFetchProvider", () => {
           2_000_000,
         ),
       ),
-    ).rejects.toMatchObject({ reason: "invalid_response" });
+    ).rejects.toMatchObject({
+      reason: "invalid_response",
+      message: "HTML document exceeds maximum length of 1000000 characters",
+    });
   });
 
   it("拒绝二进制 content-type 并取消流，透传 SSRF blocked_url", async () => {

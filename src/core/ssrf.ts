@@ -18,14 +18,7 @@ import {
   getProxyConfigForFetch,
   shouldUseProxyForUrl,
 } from "./proxy.js";
-import type { FetchLike } from "./types.js";
-
-export interface DnsLookupAddress {
-  address: string;
-  family: number;
-}
-
-export type DnsLookupFn = (hostname: string) => Promise<DnsLookupAddress[]>;
+import type { DnsLookupAddress, DnsLookupFn, FetchLike } from "./types.js";
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);

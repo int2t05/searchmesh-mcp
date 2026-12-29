@@ -5,10 +5,11 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
 import { ProviderError } from "../../core/errors.js";
-import { assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
+import { MAX_HTML_PARSE_CHARS, assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
 import { DEFAULT_USER_AGENT } from "../../core/meta.js";
-import { type DnsLookupFn, ssrfSafeFetch } from "../../core/ssrf.js";
+import { ssrfSafeFetch } from "../../core/ssrf.js";
 import type {
+  DnsLookupFn,
   FetchProvider,
   ProviderContext,
   ProviderFetchInput,
@@ -17,7 +18,6 @@ import type {
 } from "../../core/types.js";
 import { markdownToPlainText, normalizeWhitespace } from "./text.js";
 
-const MAX_HTML_CHARS = 1_000_000;
 const ALLOWED_CONTENT_TYPES = new Set([
   "text/html",
   "application/xhtml+xml",
@@ -104,10 +104,10 @@ export class ReadabilityFetchProvider implements FetchProvider {
     }
 
     // 限制 HTML 字符长度，降低 linkedom/domutils 在极长或深层嵌套文档上的解析开销。
-    if (rawBody.length > MAX_HTML_CHARS) {
+    if (rawBody.length > MAX_HTML_PARSE_CHARS) {
       throw new ProviderError(
         "invalid_response",
-        `HTML document exceeds maximum length of ${MAX_HTML_CHARS} characters`,
+        `HTML document exceeds maximum length of ${MAX_HTML_PARSE_CHARS} characters`,
       );
     }
 

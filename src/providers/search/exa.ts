@@ -2,8 +2,7 @@
  * Exa Search API 适配器。
  */
 import { z } from "zod";
-import { ProviderError } from "../../core/errors.js";
-import { redactAndTruncate, truncateText } from "../../core/extras.js";
+import { ProviderError, redactAndTruncate, truncateText } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,

@@ -2,8 +2,7 @@
  * DeepSeek Search 工具 API 适配器（按量计费源）。
  */
 import { z } from "zod";
-import { ProviderError } from "../../core/errors.js";
-import { redactAndTruncate, truncateText } from "../../core/extras.js";
+import { ProviderError, redactAndTruncate, truncateText } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,

@@ -2,7 +2,7 @@
  * 默认内置 Search / Fetch Provider 注册表工厂。
  */
 import { ProviderRegistry } from "../core/registry.js";
-import type { DnsLookupFn } from "../core/ssrf.js";
+import type { DnsLookupFn } from "../core/types.js";
 import { createFetchProviders } from "./fetch/index.js";
 import { createSearchProviders } from "./search/index.js";
 

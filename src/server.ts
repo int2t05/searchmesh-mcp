@@ -9,11 +9,12 @@ import { SearchMesh, type SearchMeshOptions } from "./core/mesh.js";
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./core/meta.js";
 import { createProxyFetch } from "./core/proxy.js";
 import type { ProviderRegistry } from "./core/registry.js";
-import { assertSafePublicUrl, type DnsLookupFn } from "./core/ssrf.js";
+import { assertSafePublicUrl } from "./core/ssrf.js";
 import {
   FRESHNESS_VALUES,
   type Clock,
   type DegradationEntry,
+  type DnsLookupFn,
   type FetchInput,
   type FetchLike,
   type ProviderOptionsMap,

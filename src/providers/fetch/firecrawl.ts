@@ -2,8 +2,7 @@
  * Firecrawl v2 Scrape Fetch Provider 适配器。
  */
 import { z } from "zod";
-import { ProviderError, redactSecrets } from "../../core/errors.js";
-import { redactAndTruncate } from "../../core/extras.js";
+import { ProviderError, redactSecrets, redactAndTruncate } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,

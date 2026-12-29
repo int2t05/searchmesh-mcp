@@ -9,7 +9,6 @@ import { createDuckduckgoSearchProvider } from "../../src/providers/search/duckd
 import { createExaSearchProvider } from "../../src/providers/search/exa.js";
 import { createSearchProviders } from "../../src/providers/search/index.js";
 import { createSearxngSearchProvider } from "../../src/providers/search/searxng.js";
-import { truncateText } from "../../src/providers/search/shared.js";
 import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
 import { readJsonBody, readRequestUrl } from "./helpers.js";
 
@@ -1109,7 +1108,10 @@ describe("duckduckgo search provider", () => {
         { query: "huge", maxResults: 5 },
         makeContext(() => Promise.resolve(htmlResponse(hugeHtml)), {}, 2_000_000),
       ),
-    ).rejects.toMatchObject({ reason: "invalid_response" });
+    ).rejects.toMatchObject({
+      reason: "invalid_response",
+      message: "HTML document exceeds maximum length of 1000000 characters",
+    });
 
     vi.resetModules();
     vi.doMock("linkedom", () => ({
@@ -1165,15 +1167,5 @@ describe("duckduckgo search provider", () => {
         makeContext(() => Promise.resolve(htmlResponse("x".repeat(128))), env, 64),
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
-  });
-});
-
-describe("truncateText", () => {
-  it("处理非正数、不超长与短上限截断边界", () => {
-    expect(truncateText("abcdef", 0)).toBe("");
-    expect(truncateText("abcdef", -1)).toBe("");
-    expect(truncateText("abcdef", 2)).toBe("ab");
-    expect(truncateText("abcdef", 3)).toBe("abc");
-    expect(truncateText("abcdef", 4)).toBe("a...");
   });
 });

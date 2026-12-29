@@ -1,10 +1,8 @@
 /**
- * Search Provider 适配器共享纯函数：参数钳制、摘要截断、时效换算与域名操作符拼装。
+ * Search Provider 适配器共享纯函数：参数钳制、时效换算与域名操作符拼装。
  */
 import { FRESHNESS_VALUES, type Freshness } from "../../core/types.js";
 import { normalizeDomainPattern } from "../../core/url.js";
-
-export { truncateText } from "../../core/extras.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VALID_FRESHNESS: ReadonlySet<string> = new Set(FRESHNESS_VALUES);

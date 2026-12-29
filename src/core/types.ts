@@ -50,6 +50,13 @@ export interface ProxyConfig {
   readonly noProxy?: string;
 }
 
+export interface DnsLookupAddress {
+  address: string;
+  family: number;
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<DnsLookupAddress[]>;
+
 export type FetchLike = typeof globalThis.fetch;
 
 export type Clock = () => number;
