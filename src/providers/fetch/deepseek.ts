@@ -26,11 +26,11 @@ export class DeepSeekFetchProvider implements FetchProvider {
   readonly defaultRateLimitQps = 5;
 
   isConfigured(config: SearchMeshConfig): boolean {
-    return Boolean(config.deepseekApiKey);
+    return Boolean(config.deepseekApiKey?.trim());
   }
 
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {
-    const apiKey = ctx.config.deepseekApiKey;
+    const apiKey = ctx.config.deepseekApiKey?.trim();
     if (!apiKey) {
       throw new ProviderError("missing_key", "deepseek API key is not configured");
     }
