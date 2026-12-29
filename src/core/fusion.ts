@@ -6,7 +6,7 @@ import { normalizeUrl } from "./url.js";
 
 export const RRF_K = 60;
 
-export interface ProviderSearchBatch {
+interface ProviderSearchBatch {
   provider: string;
   items: readonly ProviderSearchItem[];
 }

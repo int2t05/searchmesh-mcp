@@ -2,8 +2,7 @@
  * Jina Reader Fetch Provider 适配器（免 Key 可低频调用，配置 Key 时附加鉴权头）。
  */
 import { z } from "zod";
-import { ProviderError } from "../../core/errors.js";
-import { redactAndTruncate } from "../../core/extras.js";
+import { ProviderError, redactAndTruncate } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,

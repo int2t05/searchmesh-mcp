@@ -1,5 +1,5 @@
 /**
- * Provider 错误定义、凭证脱敏与降级原因归一化。
+ * Provider 错误定义、凭证脱敏截断与降级原因归一化。
  */
 import type { DegradationEntry, DegradationReason } from "./types.js";
 
@@ -55,6 +55,29 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
   redacted = redacted.replace(AUTHORIZATION_PATTERN, `$1${REDACTED_PLACEHOLDER}`);
   redacted = redacted.replace(CREDENTIAL_FIELD_PATTERN, `$1$2${REDACTED_PLACEHOLDER}`);
   return redacted;
+}
+
+export function truncateText(text: string, maxChars: number): string {
+  if (maxChars <= 0) {
+    return "";
+  }
+  if (text.length <= maxChars) {
+    return text;
+  }
+  return maxChars > 3 ? `${text.slice(0, maxChars - 3)}...` : text.slice(0, maxChars);
+}
+
+export function redactAndTruncate(
+  raw: string,
+  maxChars: number,
+  secrets: readonly string[],
+): string | undefined {
+  // 先脱敏再截断，避免密钥跨截断边界泄露前缀。
+  const cleaned = redactSecrets(raw, secrets).trim();
+  if (cleaned.length === 0 || maxChars <= 0) {
+    return undefined;
+  }
+  return truncateText(cleaned, maxChars);
 }
 
 export function redactAndSummarizeErrorText(

@@ -2,11 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SearchMesh } from "../../src/core/mesh.js";
-import type { DnsLookupFn } from "../../src/core/ssrf.js";
 import {
   DEFAULT_CONFIG_VALUES,
   DEFAULT_FETCH_ORDER,
   DEFAULT_SEARCH_ORDER,
+  type DnsLookupFn,
   type FetchLike,
   type ProviderContext,
   type SearchMeshConfig,

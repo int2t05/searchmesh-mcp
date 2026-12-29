@@ -3,7 +3,7 @@
  */
 import { parseHTML } from "linkedom";
 import { ProviderError } from "../../core/errors.js";
-import { assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
+import { MAX_HTML_PARSE_CHARS, assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
 import type {
   Freshness,
   ProviderContext,
@@ -19,7 +19,6 @@ const DUCKDUCKGO_HTML_ENDPOINT = "https://html.duckduckgo.com/html/";
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const CHALLENGE_MARKER_PATTERN = /anomaly-modal|captcha/i;
-const MAX_HTML_CHARS = 1_000_000;
 const DUCKDUCKGO_FRESHNESS_MAP: Readonly<Record<Freshness, string>> = {
   day: "d",
   week: "w",
@@ -117,10 +116,10 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
       await assertHttpOk(response, "duckduckgo", ctx.config.secrets);
       const html = await readResponseTextWithLimit(response, ctx.maxBytes);
       // 限制 HTML 字符长度，降低 linkedom 在极长或深层嵌套文档上的解析开销。
-      if (html.length > MAX_HTML_CHARS) {
+      if (html.length > MAX_HTML_PARSE_CHARS) {
         throw new ProviderError(
           "invalid_response",
-          `HTML document exceeds maximum length of ${MAX_HTML_CHARS} characters`,
+          `HTML document exceeds maximum length of ${MAX_HTML_PARSE_CHARS} characters`,
         );
       }
 

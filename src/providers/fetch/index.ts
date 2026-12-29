@@ -1,8 +1,7 @@
 /**
  * 内置 Fetch Provider 工厂出口，顺序与 DEFAULT_FETCH_ORDER 对齐。
  */
-import type { DnsLookupFn } from "../../core/ssrf.js";
-import type { FetchProvider } from "../../core/types.js";
+import type { DnsLookupFn, FetchProvider } from "../../core/types.js";
 import { DeepSeekFetchProvider } from "./deepseek.js";
 import { FirecrawlFetchProvider } from "./firecrawl.js";
 import { JinaFetchProvider } from "./jina.js";

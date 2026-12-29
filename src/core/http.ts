@@ -1,8 +1,10 @@
 /**
- * HTTP 超时控制、流式字节上限读取、状态校验与边界 JSON 窄化辅助函数。
+ * HTTP 超时控制、流式字节/HTML 解析上限、状态校验与边界 JSON 窄化辅助函数。
  */
 import { ProviderError, redactAndSummarizeErrorText } from "./errors.js";
 import type { DegradationReason } from "./types.js";
+
+export const MAX_HTML_PARSE_CHARS = 1_000_000;
 
 const MAX_ERROR_BODY_BYTES = 4096;
 const CONTENT_LENGTH_PATTERN = /^\d+$/;

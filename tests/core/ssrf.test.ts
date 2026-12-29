@@ -2,11 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
 import {
   assertSafePublicUrl,
-  type DnsLookupFn,
   isBlockedIp,
   ssrfSafeFetch,
 } from "../../src/core/ssrf.js";
-import type { FetchLike } from "../../src/core/types.js";
+import type { DnsLookupFn, FetchLike } from "../../src/core/types.js";
 
 describe("isBlockedIp", () => {
   it("拦截全部 IPv4 私网、保留、链路本地、云元数据、CGNAT 与组播地址段", () => {

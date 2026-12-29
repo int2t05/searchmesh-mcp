@@ -102,7 +102,7 @@ flowchart LR
 ## 安全边界
 
 - **SSRF 防护**：`web_fetch` 及本地 `readability` 抓取前校验协议仅限 `http:` / `https:`，拒绝内嵌凭证与保留主机名，解析 DNS 并拦截回环、私网（RFC 1918 / ULA）、链路本地与云元数据地址（如 `169.254.169.254`）；入口拦截返回 `{ provider: "ssrf_guard", reason: "blocked_url" }`，每次重定向后重新校验目标地址。所有本地直连抓取（含无代理直连、命中 `NO_PROXY` 绕过及单协议代理不匹配直连）均通过连接期 DNS 固定消除 TOCTOU rebinding 窗口；仅实际经代理出站的请求在本地校验后由代理侧完成最终出站解析。
-- **资源上限**：所有外部 HTTP 请求必须绑定 `AbortSignal` 超时与流式字节上限，禁止无超时 `fetch`；HTML 正文提取（`readability` / `duckduckgo`）另设 `MAX_HTML_CHARS = 1_000_000` 字符上限。
+- **资源上限**：所有外部 HTTP 请求必须绑定 `AbortSignal` 超时与流式字节上限，禁止无超时 `fetch`；HTML 正文提取（`readability` / `duckduckgo`）另设 `MAX_HTML_PARSE_CHARS = 1_000_000` 字符上限（单点定义于 `src/core/http.ts`）。
 - **凭证与脱敏**：任何错误消息、`Degradation Reason`、`providers_status` 输出与日志均禁止包含 API Key、代理 URL 内嵌凭证或原始认证请求头。
 
 ## 测试 Seam 与验证

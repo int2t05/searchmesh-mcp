@@ -4,8 +4,10 @@ import {
   ProviderError,
   isAbortOrTimeoutError,
   redactAndSummarizeErrorText,
+  redactAndTruncate,
   redactSecrets,
   toDegradationEntry,
+  truncateText,
 } from "../../src/core/errors.js";
 
 describe("ProviderError", () => {
@@ -119,5 +121,29 @@ describe("toDegradationEntry", () => {
     });
 
     expect(redactAndSummarizeErrorText("abcdef", [], 3)).toBe("abc");
+  });
+});
+
+describe("文本截断", () => {
+  it("按上限截断并在空间足够时添加省略号", () => {
+    expect(truncateText("abcdef", 0)).toBe("");
+    expect(truncateText("abcdef", -3)).toBe("");
+    expect(truncateText("abcdef", 2)).toBe("ab");
+    expect(truncateText("abcdef", 3)).toBe("abc");
+    expect(truncateText("abcdef", 4)).toBe("a...");
+    expect(truncateText("abc", 3)).toBe("abc");
+    expect(truncateText("abcd", 4)).toBe("abcd");
+  });
+
+  it("先脱敏再去除空白并截断，避免泄露跨边界的密钥前缀", () => {
+    expect(redactAndTruncate("", 20, [])).toBeUndefined();
+    expect(redactAndTruncate("hello", -1, [])).toBeUndefined();
+    const secret = "sk-adapter-boundary-12345";
+    expect(redactAndTruncate("   ", 20, [secret])).toBeUndefined();
+    expect(redactAndTruncate("hello", 0, [secret])).toBeUndefined();
+    expect(redactAndTruncate("  hello world  ", 3, [secret])).toBe("hel");
+    const redacted = redactAndTruncate(`${"x".repeat(15)}${secret}tail`, 25, [secret]);
+    expect(redacted).toBe(`${"x".repeat(15)}[REDACT...`);
+    expect(redacted).not.toContain("sk-");
   });
 });
