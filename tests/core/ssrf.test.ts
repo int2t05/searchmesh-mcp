@@ -621,7 +621,7 @@ describe("ssrfSafeFetch", () => {
               ...connectOpts,
               lookup(hostname, options, callback) {
                 pinnedHosts.push(hostname);
-                innerLookup(hostname, options, (err, address, family) => {
+                innerLookup(hostname, options, (err, _address, family) => {
                   if (err !== null) {
                     callback(err, "", 4);
                     return;
