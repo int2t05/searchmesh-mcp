@@ -14,7 +14,7 @@
 
 ## 2. 类型策略
 
-- 默认启用 `strict`、`noImplicitAny`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`。
+- 编译严格度以 [tsconfig.json](./tsconfig.json) 为准（已启用 `strict`、`noImplicitAny`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、`noUnusedLocals`、`noUnusedParameters`、`noPropertyAccessFromIndexSignature`、`verbatimModuleSyntax`、`allowUnreachableCode: false`、`allowUnusedLabels: false`）。
 - 公共契约、Provider 接口与 MCP 工具输入输出 schema 显式标注类型；简单局部函数可依赖类型推断。
 - 禁用 `any`（ESLint 已拦截）；外部 API JSON 响应在 Provider 边界校验/窄化后再进入核心层。
 - 使用测试替身时，确认断言依赖被测操作产生的状态变化，预置结果不能让缺失的操作通过测试。
