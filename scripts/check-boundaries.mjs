@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { staticString } from "./ast-utils.mjs";
 
 const GLOBAL_PREFIXES = ["globalThis.", "global.", "self."];
 
@@ -48,17 +49,31 @@ function selfTest() {
     ["adapter", "providers/index.ts", 'import * as reg from "../core/registry.js"'],
     ["adapter", "providers/index.ts", 'import { ProviderRegistry } from "../core/extras.js"'],
     ["adapter", "providers/index.ts", 'import { ProviderRegistry } from "../core/registry.js"; export { ProviderRegistry }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export { s }'],
+    ["adapter", "providers/fetch/readability.ts", 'export { s }; import { ssrfSafeFetch as s } from "../../core/ssrf.js"'],
+    ["adapter", "providers/fetch/readability.ts", 'export default (s); import { ssrfSafeFetch as s } from "../../core/ssrf.js"'],
+    ["adapter", "providers/index.ts", 'import { ProviderRegistry as R } from "../core/registry.js"; export { R as Reg }'],
+    ["adapter", "providers/index.ts", 'export { R }; import { ProviderRegistry as R } from "../core/registry.js"'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default (s)'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = s; export { leak }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default { s }'],
     ["env", "server.ts", "process.env"],
     ["env", "core/proxy.ts", 'process["env"]'],
+    ["env", "core/proxy.ts", 'process["en" + "v"]'],
+    ["env", "core/proxy.ts", 'process[`${"env"}`]'],
     ["env", search, "globalThis.process.env"],
+    ["env", search, 'globalThis[`${"pro" + "cess"}`]["en" + "v"]'],
     ["env", search, "global.process.env.FOO"],
     ["env", search, "const {env} = process"],
+    ["env", search, 'const { ["en" + "v"]: e } = process'],
     ["env", search, "const { process: { env } } = globalThis"],
     ["env", search, "let env; ({ env } = process)"],
     ["env", search, "for (const { env } of [process]) { void env; }"],
     ["env", search, 'import { env } from "node:process"'],
     ["env", search, 'import { env as e } from "process"'],
     ["fetch", search, "const {fetch: f} = globalThis"],
+    ["fetch", search, 'const { [`${"fet" + "ch"}`]: f } = globalThis'],
     ["fetch", fetch, "globalThis.fetch()"],
     ["fetch", fetch, "global.fetch(url)"],
     ["fetch", fetch, "globalThis.globalThis.fetch(url)"],
@@ -70,6 +85,7 @@ function selfTest() {
     ["fetch", search, "fetch(url)"],
     ["fetch", search, "const f = fetch"],
     ["fetch", fetch, 'globalThis["fetch"]'],
+    ["fetch", fetch, '(globalThis as unknown as Record<string, unknown>)["fet" + "ch"]'],
     ["network", "core/proxy.ts", 'export * from "./ssrf.js"'],
     ["network", "core/ssrf.ts", 'import "./mesh.js"'],
     ["dynamic", search, "import(expr)"],
@@ -80,10 +96,13 @@ function selfTest() {
     [fetch, "const o = { async fetch() { return ctx.fetch(url) } }; o.fetch()"],
     [fetch, "type fetch = typeof globalThis.fetch; const o = {fetch: ctx.fetch}"],
     [search, "type T = { [process.env.X]: string }"],
+    [search, 'const { ["other" + "Key"]: v } = process; void v'],
+    [fetch, 'const o = { ["fet" + "ch"]: ctx.fetch }; void o'],
     [fetch, 'import "./text.js"'],
     [search, 'import "./shared.js"'],
     ["providers/search/index.ts", 'import "./a.js"'],
     ["providers/fetch/readability.ts", safe],
+    ["providers/fetch/readability.ts", 'import { ssrfSafeFetch as other } from "./text.js"; export { other }'],
     ["providers/index.ts", 'import { ProviderRegistry } from "../core/registry.js"'],
     ["core/config.ts", 'import { env } from "node:process"; void env; void process.env'],
     ["server.ts", assembly],
@@ -119,8 +138,8 @@ const levels = new Map(layers.flatMap((names, level) =>
 ));
 
 const GUARDED_REEXPORTS = new Map([
-  ["src/providers/fetch/readability.ts", "ssrfSafeFetch"],
-  ["src/providers/index.ts", "ProviderRegistry"],
+  ["src/providers/fetch/readability.ts", { source: "src/core/ssrf.ts", name: "ssrfSafeFetch" }],
+  ["src/providers/index.ts", { source: "src/core/registry.ts", name: "ProviderRegistry" }],
 ]);
 
 function domain(path) {
@@ -190,12 +209,70 @@ function checkCycles(graph, errors) {
   for (const path of graph.keys()) visit(path);
 }
 
+function resolveLocalImport(from, spec) {
+  if (!spec || !ts.isStringLiteralLike(spec)) return undefined;
+  const name = spec.text.replaceAll("\\", "/").split(/[?#]/)[0];
+  if (!name.startsWith(".") && !name.startsWith("src/")) return undefined;
+  let to = name.startsWith(".") ? posix.join(posix.dirname(from), name) : normalize(name);
+  if (!posix.extname(to)) to += ".ts";
+  return to.replace(/\.js$/, ".ts");
+}
+
+function collectGuardedLocals(ast, from, guarded) {
+  const locals = new Set();
+  for (const stmt of ast.statements) {
+    if (!ts.isImportDeclaration(stmt)) continue;
+    if (resolveLocalImport(from, stmt.moduleSpecifier) !== guarded.source) continue;
+    const bindings = stmt.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const el of bindings.elements) {
+      if ((el.propertyName ?? el.name).text === guarded.name) {
+        locals.add(el.name.text);
+      }
+    }
+  }
+  // 追踪单层本地别名（如 const leak = s），防止经中间变量再导出。
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const stmt of ast.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        const init = ts.skipOuterExpressions(decl.initializer);
+        if (ts.isIdentifier(init) && locals.has(init.text) && !locals.has(decl.name.text)) {
+          locals.add(decl.name.text);
+          changed = true;
+        }
+      }
+    }
+  }
+  return locals;
+}
+
+function exprContainsGuardedLocal(expr, locals) {
+  const unwrapped = ts.skipOuterExpressions(expr);
+  if (ts.isIdentifier(unwrapped)) return locals.has(unwrapped.text);
+  if (ts.isObjectLiteralExpression(unwrapped)) {
+    return unwrapped.properties.some((prop) => {
+      if (ts.isShorthandPropertyAssignment(prop)) return locals.has(prop.name.text);
+      if (ts.isPropertyAssignment(prop)) return exprContainsGuardedLocal(prop.initializer, locals);
+      return false;
+    });
+  }
+  if (ts.isArrayLiteralExpression(unwrapped)) {
+    return unwrapped.elements.some((el) => exprContainsGuardedLocal(el, locals));
+  }
+  return false;
+}
+
 function access(node) {
   node = ts.skipOuterExpressions(node);
   if (ts.isIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return access(node.expression) + "." + node.name.text;
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
-    return access(node.expression) + "." + node.argumentExpression.text;
+  if (ts.isElementAccessExpression(node)) {
+    const key = staticString(node.argumentExpression);
+    if (key !== null) return access(node.expression) + "." + key;
   }
   return "";
 }
@@ -220,8 +297,8 @@ function stripGlobalPrefixes(rawKey) {
 
 function readPropName(node) {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)) {
-    return node.expression.text;
+  if (ts.isComputedPropertyName(node)) {
+    return staticString(node.expression) ?? undefined;
   }
   return undefined;
 }
@@ -239,7 +316,9 @@ export function checkBoundaries(files) {
     graph.set(from, edges);
     const parts = new Set();
     const ast = ts.createSourceFile(from, content, ts.ScriptTarget.Latest, true);
-    const guardedExport = GUARDED_REEXPORTS.get(from);
+    const guarded = GUARDED_REEXPORTS.get(from);
+    // 先于单遍 DFS 预收集导入别名，避免 ESM import 提升导致的“先导出后导入”绕过。
+    const guardedLocals = guarded ? collectGuardedLocals(ast, from, guarded) : undefined;
 
     function report(rule, node, detail = "") {
       const { line } = ast.getLineAndCharacterOfPosition(node.getStart());
@@ -312,12 +391,27 @@ export function checkBoundaries(files) {
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
         if (node.moduleSpecifier) {
           dependency(node, node.moduleSpecifier);
-        } else if (guardedExport && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
-          // 防止白名单入口把受限符号再导出给其他适配器。
+        } else if (guarded && guardedLocals && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+          // 防止白名单入口把受限符号（含本地别名）再导出给其他适配器。
           for (const el of node.exportClause.elements) {
-            if ((el.propertyName ?? el.name).text === guardedExport) {
-              report("adapter", el, " -> re-export " + guardedExport);
+            if (guardedLocals.has((el.propertyName ?? el.name).text)) {
+              report("adapter", el, " -> re-export " + guarded.name);
             }
+          }
+        }
+      } else if (guarded && guardedLocals && ts.isExportAssignment(node)) {
+        if (exprContainsGuardedLocal(node.expression, guardedLocals)) {
+          report("adapter", node, " -> re-export " + guarded.name);
+        }
+      } else if (
+        guarded &&
+        guardedLocals &&
+        ts.isVariableStatement(node) &&
+        node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+        for (const decl of node.declarationList.declarations) {
+          if (decl.initializer && exprContainsGuardedLocal(decl.initializer, guardedLocals)) {
+            report("adapter", decl, " -> re-export " + guarded.name);
           }
         }
       } else if (ts.isExternalModuleReference(node)) {

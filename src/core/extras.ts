@@ -16,8 +16,7 @@ function shrinkString(text: string): string {
   if (text.length <= 4) {
     return "";
   }
-  const nextLen = Math.floor(text.length / 2);
-  return nextLen > 3 ? `${text.slice(0, nextLen - 3)}...` : text.slice(0, nextLen);
+  return truncateText(text, Math.floor(text.length / 2));
 }
 
 function utf8JsonByteLength(value: Record<string, unknown>): number {

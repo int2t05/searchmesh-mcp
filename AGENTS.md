@@ -32,7 +32,7 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 ## 角色、分支与长期事实
 
 - **主 agent（Antigravity）**：拆解、派单、汇总实证、审查验收、PR 合入与清理，不亲自承担大段实现。
-- **分支**：远程仅留 `main`；临时 PR 分支合入后自动删远程与本地引用。未启用 `main` 分支保护前，用户确认的纯文档微调可直接简洁提交 `main`；启用分支保护后统一走 PR。
+- **分支**：远程仅留 `main`；临时 PR 分支合入后自动删远程与本地引用。已启用 `main` 分支保护，统一走 PR。
 - **SSOT 与防漂移**：长期文档放 `GLOSSARY.md` 与 `docs/`（含 `docs/adr/`）；开发过程（Spec/Ticket/验收）放 GitHub Issues（不建 `.scratch/`；类型标签：`spec`/`ticket`/`bug`/`enhancement`/`refactor`/`chore`；状态标签：`ready-for-agent`/`in-progress`/`blocked`/`needs-human`）。实现偏离设计时，同一 PR 回写受影响文档/ADR。
 
 ## 验证坑位、合入门禁与清理
@@ -41,7 +41,7 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 - **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 联接/软链。否则验证前可临时 `mklink /J node_modules <主仓>/node_modules`（macOS/Linux 用 `ln -s`），结束立即 `rmdir node_modules` / `rm node_modules`（禁止用 `rm -rf`）。
 - **Codex CLI 沙箱**：Windows 沙箱可能无法拉起子进程（`spawn EPERM`），改完即交主环境跑 `npm run verify`。
 - **自动合入门禁（全过即自动 squash 合入，否则贴 `needs-human`）**：
-  1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI（Node 20 / 22 / 24 + `audit`）全绿；
+  1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI（Node 20 / 22 / 24 + `audit` + CodeQL `Analyze (javascript-typescript)`）全绿；
   2. 记录真实 MCP `stdio` 调用验证输出（工具契约、传输或运行态变更时必附）；
   3. 云端 CI `llm-review`（对所有 PR 触发，含 fork 贡献者；配齐 `LLM_REVIEW_*` Secrets 后方可放行，未配置时同样 fail-closed 报错）与独立双轴 `code-review`（含纯净审计 A–E）无阻塞项，未跳过任何必需审查或冒烟；
   4. `Door: two-way` 且 `Blast Radius` 低且可控。权限、向模型传递数据、缓存/数据清理、宿主注入四类变更即使不破坏接口也属高风险，强制人工合入；
@@ -52,5 +52,5 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 
 机械守卫见 [check-docs.mjs](./scripts/check-docs.mjs)，正反例见 [check-docs.test.ts](./tests/scripts/check-docs.test.ts)，运行 `npm run check:docs`；云端 PR 审查脚本见 [ci-llm-review.mjs](./scripts/ci-llm-review.mjs) 与 [ci-llm-review.test.ts](./tests/scripts/ci-llm-review.test.ts)。
 
-- 保留 [LICENSE](./LICENSE) 中 `int2t05` MIT 版权声明；保持 `main` 受保护（启用分支保护前请先配齐 `LLM_REVIEW_*` Secrets）。
+- 保留 [LICENSE](./LICENSE) 中 `int2t05` MIT 版权声明；保持 `main` 受保护。
 - 索引：[GLOSSARY.md](./GLOSSARY.md) · [docs/adr/](./docs/adr/README.md) · [docs/architecture.md](./docs/architecture.md) · [CODING_STANDARDS.md](./CODING_STANDARDS.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md) · [Issue 模板](./.github/ISSUE_TEMPLATE/) · [PR 模板](./.github/pull_request_template.md) · [CI 工作流](./.github/workflows/ci.yml) · [CodeQL 工作流](./.github/workflows/codeql.yml) · [Dependabot](./.github/dependabot.yml) · [PR 审查](./.github/workflows/pr-review.yml) · [深模块周报](./.github/workflows/deep-module-audit.yml) · [发布工作流](./.github/workflows/release.yml) · [CHANGELOG.md](./CHANGELOG.md)（发版同步 `package.json`、`src/core/meta.ts`、`CHANGELOG.md` 后推 `v*` tag 走 OIDC）

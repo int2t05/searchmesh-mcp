@@ -14,7 +14,7 @@
 
 ## 2. 类型策略
 
-- 编译严格度以 [tsconfig.json](./tsconfig.json) 为准（已启用 `strict`、`noImplicitAny`、`noUncheckedIndexedAccess`、`exactOptionalPropertyTypes`、`noUnusedLocals`、`noUnusedParameters`、`noPropertyAccessFromIndexSignature`、`verbatimModuleSyntax`、`allowUnreachableCode: false`、`allowUnusedLabels: false`）。
+- 编译严格度以 [tsconfig.json](./tsconfig.json) 为准。
 - 公共契约、Provider 接口与 MCP 工具输入输出 schema 显式标注类型；简单局部函数可依赖类型推断。
 - 禁用 `any`（ESLint 已拦截）；外部 API JSON 响应在 Provider 边界校验/窄化后再进入核心层。
 - 使用测试替身时，确认断言依赖被测操作产生的状态变化，预置结果不能让缺失的操作通过测试。
@@ -24,7 +24,7 @@
 - 注释默认用简洁中文，只解释非显而易见的意图、外部引擎 quirk 与约束，不复述代码字面含义。
 - 涉及历史权衡或难以回滚的决策，写入 `docs/adr/`。
 - 禁止投机抽象、无意义包装层与冗余防御分支；把 workaround 注释视为重构信号。
-- 安全与边界修复的回归测试须可证伪（撤回修复分支后测试必红），禁止静默 `skip`/`todo`/`only`（`check:docs` AST 已拦截）或只验证 stub 自身回显的假阳性断言。
+- 安全与边界修复的回归测试须可证伪（撤回修复分支后测试必红），禁止静默 `skip`/`todo`/`only`/`skipIf`/`runIf`（含 `.each` 链式变体，`check:docs` AST 已拦截）或只验证 stub 自身回显的假阳性断言。
 
 ## 4. 纯净审计（PR 前必扫，同步 PR 模板）
 

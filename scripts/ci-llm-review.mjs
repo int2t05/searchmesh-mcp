@@ -370,6 +370,16 @@ export function parseReviewResponse(payload) {
   };
 }
 
+async function withTimeout(timeoutMs, fn) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fn(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** 调用 OpenAI 兼容 /chat/completions 接口并解析审查结果。 */
 export async function callLlmReview({
   apiKey,
@@ -391,44 +401,42 @@ export async function callLlmReview({
     throw new Error("缺少必需环境变量：LLM_REVIEW_MODEL");
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${normalizedKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: normalizedModel,
-        messages,
-        temperature: 0,
-        max_tokens: maxTokens,
-        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      }),
-      signal: controller.signal,
+    return await withTimeout(timeoutMs, async (signal) => {
+      const response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${normalizedKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: normalizedModel,
+          messages,
+          temperature: 0,
+          max_tokens: maxTokens,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        }),
+        signal,
+      });
+
+      if (!response.ok) {
+        const rawError = await response.text().catch(() => "");
+        // 先脱敏再截断，防止密钥跨越第 500 字符导致前缀泄漏
+        const safeError = redactSecrets(rawError, normalizedKey).slice(0, 500);
+        throw new Error(
+          `LLM 接口请求失败: HTTP ${response.status}${safeError ? ` ${safeError}` : ""}`,
+        );
+      }
+
+      const payload = await response.json();
+      return parseReviewResponse(payload);
     });
-
-    if (!response.ok) {
-      const rawError = await response.text().catch(() => "");
-      // 先脱敏再截断，防止密钥跨越第 500 字符导致前缀泄漏
-      const safeError = redactSecrets(rawError, normalizedKey).slice(0, 500);
-      throw new Error(
-        `LLM 接口请求失败: HTTP ${response.status}${safeError ? ` ${safeError}` : ""}`,
-      );
-    }
-
-    const payload = await response.json();
-    return parseReviewResponse(payload);
   } catch (err) {
     const rawMessage = err instanceof Error ? err.message : String(err);
     // 刻意不挂原始 err 作为 cause，防止未脱敏的密钥经栈/错误检查器泄露
     // eslint-disable-next-line preserve-caught-error
     throw new Error(redactSecrets(rawMessage, normalizedKey));
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -474,16 +482,6 @@ export function formatReviewComment({ result, headSha }) {
   return lines.join("\n");
 }
 
-async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** 查找已有带 marker 的 bot 评论并 PATCH 更新，否则 POST 新建。 */
 export async function upsertPrComment({
   repository,
@@ -504,16 +502,19 @@ export async function upsertPrComment({
 
   let existingId = null;
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
-    const listRes = await fetchWithTimeout(
-      fetchImpl,
-      `${baseApi}/issues/${prNumber}/comments?per_page=100&page=${page}`,
-      { method: "GET", redirect: "error", headers },
-      timeoutMs,
-    );
-    if (!listRes.ok) {
-      throw new Error(`查询 PR 评论失败: HTTP ${listRes.status}`);
-    }
-    const items = await listRes.json();
+    // 响应头与 JSON 体读取共用同一超时窗口，防止挂起响应体导致任务卡死
+    const items = await withTimeout(timeoutMs, async (signal) => {
+      const listRes = await fetchImpl(`${baseApi}/issues/${prNumber}/comments?per_page=100&page=${page}`, {
+        method: "GET",
+        redirect: "error",
+        headers,
+        signal,
+      });
+      if (!listRes.ok) {
+        throw new Error(`查询 PR 评论失败: HTTP ${listRes.status}`);
+      }
+      return await listRes.json();
+    });
     if (!Array.isArray(items)) {
       throw new Error("查询 PR 评论失败: 响应不是数组");
     }
@@ -536,16 +537,14 @@ export async function upsertPrComment({
   }
 
   if (existingId !== null) {
-    const patchRes = await fetchWithTimeout(
-      fetchImpl,
-      `${baseApi}/issues/comments/${existingId}`,
-      {
+    const patchRes = await withTimeout(timeoutMs, (signal) =>
+      fetchImpl(`${baseApi}/issues/comments/${existingId}`, {
         method: "PATCH",
         redirect: "error",
         headers,
         body: JSON.stringify({ body }),
-      },
-      timeoutMs,
+        signal,
+      }),
     );
     if (!patchRes.ok) {
       throw new Error(`更新 PR 评论失败: HTTP ${patchRes.status}`);
@@ -553,16 +552,14 @@ export async function upsertPrComment({
     return "updated";
   }
 
-  const postRes = await fetchWithTimeout(
-    fetchImpl,
-    `${baseApi}/issues/${prNumber}/comments`,
-    {
+  const postRes = await withTimeout(timeoutMs, (signal) =>
+    fetchImpl(`${baseApi}/issues/${prNumber}/comments`, {
       method: "POST",
       redirect: "error",
       headers,
       body: JSON.stringify({ body }),
-    },
-    timeoutMs,
+      signal,
+    }),
   );
   if (!postRes.ok) {
     throw new Error(`创建 PR 评论失败: HTTP ${postRes.status}`);

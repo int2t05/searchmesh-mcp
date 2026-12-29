@@ -560,6 +560,44 @@ describe("upsertPrComment", () => {
         fetchImpl: errFetch,
       }),
     ).rejects.toThrow(/HTTP 502/);
+
+    // 响应头立即返回但 JSON 体读取挂起时，超时仍须生效
+    let bodySignalAborted = false;
+    const hangingBodyFetch: typeof fetch = (_url, init) => {
+      const signal = init?.signal;
+      const bodyResponse = {
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise<unknown>((_resolve, reject) => {
+            if (signal?.aborted) {
+              bodySignalAborted = true;
+              reject(new Error("body aborted by timeout"));
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => {
+                bodySignalAborted = true;
+                reject(new Error("body aborted by timeout"));
+              },
+              { once: true },
+            );
+          }),
+      } as unknown as Response;
+      return Promise.resolve(bodyResponse);
+    };
+    await expect(
+      upsertPrComment({
+        repository: "owner/repo",
+        prNumber: 7,
+        token: "gh-placeholder-token",
+        body: `${REVIEW_COMMENT_MARKER}\nbody timeout test`,
+        timeoutMs: 25,
+        fetchImpl: hangingBodyFetch,
+      }),
+    ).rejects.toThrow(/body aborted by timeout/);
+    expect(bodySignalAborted).toBe(true);
   });
 });
 

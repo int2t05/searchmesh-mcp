@@ -6,6 +6,16 @@ import type { DegradationReason } from "./types.js";
 
 export const MAX_HTML_PARSE_CHARS = 1_000_000;
 
+export function assertHtmlParseLength(html: string): void {
+  // 限制 HTML 字符长度，降低 linkedom/domutils 在极长或深层嵌套文档上的解析开销。
+  if (html.length > MAX_HTML_PARSE_CHARS) {
+    throw new ProviderError(
+      "invalid_response",
+      `HTML document exceeds maximum length of ${MAX_HTML_PARSE_CHARS} characters`,
+    );
+  }
+}
+
 const MAX_ERROR_BODY_BYTES = 4096;
 const CONTENT_LENGTH_PATTERN = /^\d+$/;
 
