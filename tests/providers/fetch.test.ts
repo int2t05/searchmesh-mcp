@@ -88,6 +88,7 @@ describe("FirecrawlFetchProvider", () => {
   it("检查配置状态并在缺失 Key 时抛 missing_key", async () => {
     const provider = getProvider("firecrawl");
     expect(provider.isConfigured(createConfig())).toBe(false);
+    expect(provider.isConfigured(createConfig({ firecrawlApiKey: "   " }))).toBe(false);
     expect(provider.isConfigured(createConfig({ firecrawlApiKey: "fc-secret" }))).toBe(true);
 
     const fetchStub = vi.fn<FetchLike>();
@@ -95,6 +96,12 @@ describe("FirecrawlFetchProvider", () => {
       provider.fetch(
         { url: "https://example.com", format: "markdown", maxChars: 1000 },
         createContext(fetchStub),
+      ),
+    ).rejects.toMatchObject({ reason: "missing_key" });
+    await expect(
+      provider.fetch(
+        { url: "https://example.com", format: "markdown", maxChars: 1000 },
+        createContext(fetchStub, { firecrawlApiKey: "   " }),
       ),
     ).rejects.toMatchObject({ reason: "missing_key" });
     expect(fetchStub).not.toHaveBeenCalled();
@@ -358,6 +365,7 @@ describe("DeepSeekFetchProvider", () => {
   it("检查配置状态并在缺失 Key 时抛 missing_key", async () => {
     const provider = getProvider("deepseek");
     expect(provider.isConfigured(createConfig())).toBe(false);
+    expect(provider.isConfigured(createConfig({ deepseekApiKey: "   " }))).toBe(false);
     expect(provider.isConfigured(createConfig({ deepseekApiKey: "ds-key" }))).toBe(true);
 
     const fetchStub = vi.fn<FetchLike>();
@@ -365,6 +373,12 @@ describe("DeepSeekFetchProvider", () => {
       provider.fetch(
         { url: "https://example.com", format: "markdown", maxChars: 1000 },
         createContext(fetchStub),
+      ),
+    ).rejects.toMatchObject({ reason: "missing_key" });
+    await expect(
+      provider.fetch(
+        { url: "https://example.com", format: "markdown", maxChars: 1000 },
+        createContext(fetchStub, { deepseekApiKey: "   " }),
       ),
     ).rejects.toMatchObject({ reason: "missing_key" });
     expect(fetchStub).not.toHaveBeenCalled();

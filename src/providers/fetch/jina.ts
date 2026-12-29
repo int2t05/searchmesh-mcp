@@ -25,7 +25,7 @@ import { formatFetchContent, normalizeWhitespace } from "./text.js";
 const JINA_READER_PREFIX = "https://r.jina.ai/";
 const MAX_DESCRIPTION_CHARS = 500;
 const MAX_PUBLISHED_TIME_CHARS = 64;
-const MAX_HTML_CHARS = 4_000;
+const MAX_HTML_EXTRA_CHARS = 4_000;
 const HEADER_UNSAFE_PATTERN = /[\r\n\0]/;
 
 const JINA_RETURN_FORMATS = ["markdown", "text", "html"] as const;
@@ -132,7 +132,7 @@ function extractExtras(
   }
 
   if (rawHtmlExtra !== undefined) {
-    const html = redactAndTruncate(rawHtmlExtra, MAX_HTML_CHARS, secrets);
+    const html = redactAndTruncate(rawHtmlExtra, MAX_HTML_EXTRA_CHARS, secrets);
     if (html !== undefined) extras["html"] = html;
   }
 

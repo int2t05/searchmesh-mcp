@@ -23,7 +23,7 @@ import { formatFetchContent } from "./text.js";
 
 const FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape";
 const MAX_METADATA_TEXT_CHARS = 500;
-const MAX_HTML_CHARS = 4_000;
+const MAX_HTML_EXTRA_CHARS = 4_000;
 const MAX_SUMMARY_CHARS = 2_000;
 const MAX_LINKS = 50;
 
@@ -197,11 +197,11 @@ function extractExtras(
   }
 
   if (requestedFormats.has("html")) {
-    const html = readBoundedField(data, "html", MAX_HTML_CHARS, secrets);
+    const html = readBoundedField(data, "html", MAX_HTML_EXTRA_CHARS, secrets);
     if (html !== undefined) extras["html"] = html;
   }
   if (requestedFormats.has("rawHtml")) {
-    const rawHtml = readBoundedField(data, "rawHtml", MAX_HTML_CHARS, secrets);
+    const rawHtml = readBoundedField(data, "rawHtml", MAX_HTML_EXTRA_CHARS, secrets);
     if (rawHtml !== undefined) extras["raw_html"] = rawHtml;
   }
   if (requestedFormats.has("links")) {
@@ -229,11 +229,11 @@ export class FirecrawlFetchProvider implements FetchProvider {
   };
 
   isConfigured(config: SearchMeshConfig): boolean {
-    return Boolean(config.firecrawlApiKey);
+    return Boolean(config.firecrawlApiKey?.trim());
   }
 
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {
-    const apiKey = ctx.config.firecrawlApiKey;
+    const apiKey = ctx.config.firecrawlApiKey?.trim();
     if (!apiKey) {
       throw new ProviderError("missing_key", "firecrawl API key is not configured");
     }

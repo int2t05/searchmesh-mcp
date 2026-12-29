@@ -26,7 +26,7 @@ const DUCKDUCKGO_FRESHNESS_MAP: Readonly<Record<Freshness, string>> = {
   year: "y",
 };
 
-function normalizeWhitespace(value: string | null | undefined): string {
+function collapseWhitespace(value: string | null | undefined): string {
   return value ? value.replace(/\s+/g, " ").trim() : "";
 }
 
@@ -156,9 +156,9 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
           continue;
         }
 
-        const snippet = normalizeWhitespace(node.querySelector(".result__snippet")?.textContent);
+        const snippet = collapseWhitespace(node.querySelector(".result__snippet")?.textContent);
         items.push({
-          title: normalizeWhitespace(anchor.textContent),
+          title: collapseWhitespace(anchor.textContent),
           url,
           snippet,
         });

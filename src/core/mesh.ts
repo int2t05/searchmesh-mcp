@@ -5,13 +5,19 @@ import type { z } from "zod";
 import { ProviderError, redactSecrets, toDegradationEntry } from "./errors.js";
 import {
   DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
-  canonicalizeProviderOptions,
-  findForbiddenOptionKey,
   sanitizeProviderExtras,
 } from "./extras.js";
 import { fuseSearchResults } from "./fusion.js";
-import { createTimeoutSignal, isPlainObject, readString } from "./http.js";
+import { createTimeoutSignal } from "./http.js";
 import type { ProviderRegistry } from "./registry.js";
+import {
+  buildFetchCacheKey,
+  buildSearchCacheKey,
+  finalizeSearchProviderExtras,
+  normalizeRequestedProviders,
+  selectCandidates,
+  validateRequestedProviderOptions,
+} from "./request.js";
 import {
   CircuitBreaker,
   LruTtlCache,
@@ -41,7 +47,7 @@ import type {
   SearchProvider,
   SearchResultItem,
 } from "./types.js";
-import { compareCodeUnits, matchesDomainFilter, normalizeUrl } from "./url.js";
+import { matchesDomainFilter, normalizeUrl } from "./url.js";
 
 export interface SearchMeshOptions {
   config: SearchMeshConfig;
@@ -74,145 +80,6 @@ interface SearchFailureOutcome {
 
 type SearchInvokeOutcome = SearchBatchOutcome | SearchFailureOutcome;
 
-function normalizeDomainsForKey(domains?: readonly string[]): string[] {
-  if (domains === undefined || domains.length === 0) {
-    return [];
-  }
-  return [
-    ...new Set(
-      domains
-        .map((domain) => domain.trim().toLowerCase())
-        .filter((domain) => domain.length > 0),
-    ),
-  ].sort(compareCodeUnits);
-}
-
-function normalizeRequestedProviders(
-  rawProviders: readonly string[] | undefined,
-  knownIds: readonly string[],
-  kind: ProviderKind,
-): string[] | undefined {
-  if (rawProviders === undefined) {
-    return undefined;
-  }
-
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of rawProviders) {
-    const id = raw.trim().toLowerCase();
-    if (id.length === 0 || seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    normalized.push(id);
-  }
-
-  if (normalized.length === 0) {
-    throw new Error(`Invalid providers for ${kind}: must contain at least one provider ID`);
-  }
-
-  const knownSet = new Set(knownIds);
-  const unknown = normalized.filter((id) => !knownSet.has(id));
-  if (unknown.length > 0) {
-    throw new Error(
-      `Unknown ${kind} provider(s): ${unknown.join(", ")}. Valid providers: ${knownIds.join(", ")}`,
-    );
-  }
-  return normalized;
-}
-
-function formatZodIssues(issues: readonly z.core.$ZodIssue[], secrets: readonly string[]): string {
-  const joined = issues
-    .map((issue) => {
-      const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
-      return `${path}${issue.message}`;
-    })
-    .join("; ");
-  return redactSecrets(joined, secrets);
-}
-
-function validateRequestedProviderOptions(
-  rawOptions: ProviderOptionsMap | undefined,
-  providers: readonly (SearchProvider | FetchProvider)[],
-  kind: ProviderKind,
-  secrets: readonly string[],
-): ProviderOptionsMap | undefined {
-  if (rawOptions === undefined) {
-    return undefined;
-  }
-
-  const forbiddenKey = findForbiddenOptionKey(rawOptions);
-  if (forbiddenKey !== undefined) {
-    throw new Error(`Invalid provider_options for ${kind}: forbidden key "${forbiddenKey}"`);
-  }
-
-  const providerIds = Object.keys(rawOptions);
-  if (providerIds.length === 0) {
-    return undefined;
-  }
-
-  const byId = new Map(providers.map((provider) => [provider.id, provider]));
-  const validated: ProviderOptionsMap = {};
-
-  for (const providerId of providerIds) {
-    const provider = byId.get(providerId);
-    if (provider === undefined) {
-      throw new Error(`Unknown ${kind} provider in provider_options: "${providerId}"`);
-    }
-    if (provider.optionsSchema === undefined) {
-      throw new Error(`Provider "${providerId}" (${kind}) does not accept provider_options`);
-    }
-
-    const parsed = provider.optionsSchema.safeParse(rawOptions[providerId]);
-    if (!parsed.success) {
-      const detail = formatZodIssues(parsed.error.issues, secrets);
-      throw new Error(`Invalid provider_options.${providerId} for ${kind}: ${detail}`);
-    }
-    validated[providerId] = structuredClone(parsed.data);
-  }
-
-  return validated;
-}
-
-function selectCandidates<T extends { readonly id: string }>(
-  defaultList: readonly T[],
-  normalizedProviders: readonly string[] | undefined,
-  validatedOptions: ProviderOptionsMap | undefined,
-): T[] {
-  if (normalizedProviders !== undefined) {
-    const byId = new Map(defaultList.map((provider) => [provider.id, provider]));
-    const selected: T[] = [];
-    for (const id of normalizedProviders) {
-      const provider = byId.get(id);
-      if (provider !== undefined) {
-        selected.push(provider);
-      }
-    }
-    return selected;
-  }
-
-  if (validatedOptions !== undefined) {
-    const byId = new Map(defaultList.map((provider) => [provider.id, provider]));
-    const prioritized: T[] = [];
-    const seen = new Set<string>();
-    for (const id of Object.keys(validatedOptions)) {
-      const provider = byId.get(id);
-      if (provider !== undefined && !seen.has(id)) {
-        prioritized.push(provider);
-        seen.add(id);
-      }
-    }
-    for (const provider of defaultList) {
-      if (!seen.has(provider.id)) {
-        prioritized.push(provider);
-      }
-    }
-    return prioritized;
-  }
-
-  return [...defaultList];
-}
-
 function cloneCapabilities(
   capabilities: ProviderCapabilities | undefined,
 ): ProviderCapabilities | undefined {
@@ -234,82 +101,6 @@ function cloneCapabilities(
     cloned.defaults = [...capabilities.defaults];
   }
   return Object.keys(cloned).length > 0 ? cloned : undefined;
-}
-
-function implicitProviderOrder(
-  normalizedProviders: readonly string[] | undefined,
-  validatedOptions: ProviderOptionsMap | undefined,
-): string[] {
-  return normalizedProviders === undefined && validatedOptions !== undefined
-    ? Object.keys(validatedOptions)
-    : [];
-}
-
-function filterExtrasByUrls(
-  extras: Record<string, unknown>,
-  survivingUrls: ReadonlySet<string>,
-): Record<string, unknown> | undefined {
-  const rawItems = extras["items"];
-  if (!Array.isArray(rawItems)) {
-    return extras;
-  }
-  if (
-    rawItems.length > 0 &&
-    !rawItems.every((entry) => isPlainObject(entry) && typeof entry["url"] === "string")
-  ) {
-    return extras;
-  }
-
-  const keptItems = rawItems.filter((entry) => {
-    const url = isPlainObject(entry) ? readString(entry, "url") : undefined;
-    return url !== undefined && survivingUrls.has(normalizeUrl(url));
-  });
-
-  if (keptItems.length === rawItems.length && rawItems.length > 0) {
-    return extras;
-  }
-
-  const next: Record<string, unknown> = { ...extras };
-  if (keptItems.length > 0) {
-    next["items"] = keptItems;
-  } else {
-    delete next["items"];
-  }
-  return Object.keys(next).length > 0 ? next : undefined;
-}
-
-function buildSearchCacheKey(
-  input: SearchInput,
-  normalizedProviders: readonly string[] | undefined,
-  validatedOptions: ProviderOptionsMap | undefined,
-): string {
-  return `search:${JSON.stringify([
-    input.query.trim().toLowerCase(),
-    input.maxResults,
-    input.mode,
-    input.freshness?.trim().toLowerCase() ?? "",
-    normalizeDomainsForKey(input.includeDomains),
-    normalizeDomainsForKey(input.excludeDomains),
-    normalizedProviders ?? [],
-    implicitProviderOrder(normalizedProviders, validatedOptions),
-    canonicalizeProviderOptions(validatedOptions),
-  ])}`;
-}
-
-function buildFetchCacheKey(
-  input: FetchInput,
-  normalizedProviders: readonly string[] | undefined,
-  validatedOptions: ProviderOptionsMap | undefined,
-): string {
-  return `fetch:${JSON.stringify([
-    normalizeUrl(input.url),
-    input.format,
-    input.maxChars,
-    input.mode,
-    normalizedProviders ?? [],
-    implicitProviderOrder(normalizedProviders, validatedOptions),
-    canonicalizeProviderOptions(validatedOptions),
-  ])}`;
 }
 
 function cloneSearchOutput(output: SearchOutput, cacheHit: boolean): SearchOutput {
@@ -687,10 +478,11 @@ export class SearchMesh {
           degraded,
           cacheHit: false,
         };
-        const finalizedExtras = this.finalizeSearchProviderExtras(
+        const finalizedExtras = finalizeSearchProviderExtras(
           outcome.extras,
           survivingUrls,
           outcome.maxExtrasBytes,
+          this.config.secrets,
         );
         if (finalizedExtras !== undefined) {
           output.providerExtras = { [provider.id]: finalizedExtras };
@@ -787,10 +579,11 @@ export class SearchMesh {
     const survivingUrls = new Set(results.map((item) => normalizeUrl(item.url)));
     const providerExtras: ProviderExtrasMap = {};
     for (const batch of successful) {
-      const finalizedExtras = this.finalizeSearchProviderExtras(
+      const finalizedExtras = finalizeSearchProviderExtras(
         batch.extras,
         survivingUrls,
         batch.maxExtrasBytes,
+        this.config.secrets,
       );
       if (finalizedExtras !== undefined) {
         providerExtras[batch.provider] = finalizedExtras;
@@ -800,22 +593,6 @@ export class SearchMesh {
       output.providerExtras = providerExtras;
     }
     return output;
-  }
-
-  private finalizeSearchProviderExtras(
-    extras: Record<string, unknown> | undefined,
-    survivingUrls: ReadonlySet<string>,
-    maxExtrasBytes: number,
-  ): Record<string, unknown> | undefined {
-    if (extras === undefined) {
-      return undefined;
-    }
-    // 先按最终存活 URL 对齐再脱敏截断，避免丢弃项占用字节预算或误触 extras_truncated。
-    const aligned = filterExtrasByUrls(extras, survivingUrls);
-    if (aligned === undefined) {
-      return undefined;
-    }
-    return sanitizeProviderExtras(aligned, this.config.secrets, maxExtrasBytes);
   }
 
   private async invokeSearchProvider(
