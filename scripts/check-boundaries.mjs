@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { staticString, unwrapExpr } from "./ast-utils.mjs";
 
 const GLOBAL_PREFIXES = ["globalThis.", "global.", "self."];
 
@@ -48,17 +49,25 @@ function selfTest() {
     ["adapter", "providers/index.ts", 'import * as reg from "../core/registry.js"'],
     ["adapter", "providers/index.ts", 'import { ProviderRegistry } from "../core/extras.js"'],
     ["adapter", "providers/index.ts", 'import { ProviderRegistry } from "../core/registry.js"; export { ProviderRegistry }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export { s }'],
+    ["adapter", "providers/index.ts", 'import { ProviderRegistry as R } from "../core/registry.js"; export { R as Reg }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default (s)'],
     ["env", "server.ts", "process.env"],
     ["env", "core/proxy.ts", 'process["env"]'],
+    ["env", "core/proxy.ts", 'process["en" + "v"]'],
+    ["env", "core/proxy.ts", 'process[`${"env"}`]'],
     ["env", search, "globalThis.process.env"],
+    ["env", search, 'globalThis[`${"pro" + "cess"}`]["en" + "v"]'],
     ["env", search, "global.process.env.FOO"],
     ["env", search, "const {env} = process"],
+    ["env", search, 'const { ["en" + "v"]: e } = process'],
     ["env", search, "const { process: { env } } = globalThis"],
     ["env", search, "let env; ({ env } = process)"],
     ["env", search, "for (const { env } of [process]) { void env; }"],
     ["env", search, 'import { env } from "node:process"'],
     ["env", search, 'import { env as e } from "process"'],
     ["fetch", search, "const {fetch: f} = globalThis"],
+    ["fetch", search, 'const { [`${"fet" + "ch"}`]: f } = globalThis'],
     ["fetch", fetch, "globalThis.fetch()"],
     ["fetch", fetch, "global.fetch(url)"],
     ["fetch", fetch, "globalThis.globalThis.fetch(url)"],
@@ -70,6 +79,7 @@ function selfTest() {
     ["fetch", search, "fetch(url)"],
     ["fetch", search, "const f = fetch"],
     ["fetch", fetch, 'globalThis["fetch"]'],
+    ["fetch", fetch, '(globalThis as unknown as Record<string, unknown>)["fet" + "ch"]'],
     ["network", "core/proxy.ts", 'export * from "./ssrf.js"'],
     ["network", "core/ssrf.ts", 'import "./mesh.js"'],
     ["dynamic", search, "import(expr)"],
@@ -80,6 +90,8 @@ function selfTest() {
     [fetch, "const o = { async fetch() { return ctx.fetch(url) } }; o.fetch()"],
     [fetch, "type fetch = typeof globalThis.fetch; const o = {fetch: ctx.fetch}"],
     [search, "type T = { [process.env.X]: string }"],
+    [search, 'const { ["other" + "Key"]: v } = process; void v'],
+    [fetch, 'const o = { ["fet" + "ch"]: ctx.fetch }; void o'],
     [fetch, 'import "./text.js"'],
     [search, 'import "./shared.js"'],
     ["providers/search/index.ts", 'import "./a.js"'],
@@ -191,11 +203,12 @@ function checkCycles(graph, errors) {
 }
 
 function access(node) {
-  node = ts.skipOuterExpressions(node);
+  node = unwrapExpr(node);
   if (ts.isIdentifier(node)) return node.text;
   if (ts.isPropertyAccessExpression(node)) return access(node.expression) + "." + node.name.text;
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
-    return access(node.expression) + "." + node.argumentExpression.text;
+  if (ts.isElementAccessExpression(node)) {
+    const key = staticString(node.argumentExpression);
+    if (key !== null) return access(node.expression) + "." + key;
   }
   return "";
 }
@@ -220,8 +233,8 @@ function stripGlobalPrefixes(rawKey) {
 
 function readPropName(node) {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
-  if (ts.isComputedPropertyName(node) && ts.isStringLiteralLike(node.expression)) {
-    return node.expression.text;
+  if (ts.isComputedPropertyName(node)) {
+    return staticString(node.expression) ?? undefined;
   }
   return undefined;
 }
@@ -240,6 +253,7 @@ export function checkBoundaries(files) {
     const parts = new Set();
     const ast = ts.createSourceFile(from, content, ts.ScriptTarget.Latest, true);
     const guardedExport = GUARDED_REEXPORTS.get(from);
+    const guardedLocals = guardedExport ? new Set([guardedExport]) : undefined;
 
     function report(rule, node, detail = "") {
       const { line } = ast.getLineAndCharacterOfPosition(node.getStart());
@@ -310,15 +324,30 @@ export function checkBoundaries(files) {
       // 类型内仍需追踪 import，但不检查运行时访问。
       typeOnly ||= ts.isTypeNode(node) || ts.isInterfaceDeclaration(node);
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        if (guardedLocals && ts.isImportDeclaration(node)) {
+          const bindings = node.importClause?.namedBindings;
+          if (bindings && ts.isNamedImports(bindings)) {
+            for (const el of bindings.elements) {
+              if ((el.propertyName ?? el.name).text === guardedExport) {
+                guardedLocals.add(el.name.text);
+              }
+            }
+          }
+        }
         if (node.moduleSpecifier) {
           dependency(node, node.moduleSpecifier);
-        } else if (guardedExport && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
-          // 防止白名单入口把受限符号再导出给其他适配器。
+        } else if (guardedLocals && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+          // 防止白名单入口把受限符号（含本地别名）再导出给其他适配器。
           for (const el of node.exportClause.elements) {
-            if ((el.propertyName ?? el.name).text === guardedExport) {
+            if (guardedLocals.has((el.propertyName ?? el.name).text)) {
               report("adapter", el, " -> re-export " + guardedExport);
             }
           }
+        }
+      } else if (guardedLocals && ts.isExportAssignment(node)) {
+        const expr = unwrapExpr(node.expression);
+        if (ts.isIdentifier(expr) && guardedLocals.has(expr.text)) {
+          report("adapter", node, " -> re-export " + guardedExport);
         }
       } else if (ts.isExternalModuleReference(node)) {
         dependency(node, node.expression);

@@ -474,11 +474,11 @@ export function formatReviewComment({ result, headSha }) {
   return lines.join("\n");
 }
 
-async function fetchWithTimeout(fetchImpl, url, init, timeoutMs) {
+async function withTimeout(timeoutMs, fn) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    return await fn(controller.signal);
   } finally {
     clearTimeout(timer);
   }
@@ -504,16 +504,19 @@ export async function upsertPrComment({
 
   let existingId = null;
   for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
-    const listRes = await fetchWithTimeout(
-      fetchImpl,
-      `${baseApi}/issues/${prNumber}/comments?per_page=100&page=${page}`,
-      { method: "GET", redirect: "error", headers },
-      timeoutMs,
-    );
-    if (!listRes.ok) {
-      throw new Error(`查询 PR 评论失败: HTTP ${listRes.status}`);
-    }
-    const items = await listRes.json();
+    // 响应头与 JSON 体读取共用同一超时窗口，防止挂起响应体导致任务卡死
+    const items = await withTimeout(timeoutMs, async (signal) => {
+      const listRes = await fetchImpl(`${baseApi}/issues/${prNumber}/comments?per_page=100&page=${page}`, {
+        method: "GET",
+        redirect: "error",
+        headers,
+        signal,
+      });
+      if (!listRes.ok) {
+        throw new Error(`查询 PR 评论失败: HTTP ${listRes.status}`);
+      }
+      return await listRes.json();
+    });
     if (!Array.isArray(items)) {
       throw new Error("查询 PR 评论失败: 响应不是数组");
     }
@@ -536,16 +539,14 @@ export async function upsertPrComment({
   }
 
   if (existingId !== null) {
-    const patchRes = await fetchWithTimeout(
-      fetchImpl,
-      `${baseApi}/issues/comments/${existingId}`,
-      {
+    const patchRes = await withTimeout(timeoutMs, (signal) =>
+      fetchImpl(`${baseApi}/issues/comments/${existingId}`, {
         method: "PATCH",
         redirect: "error",
         headers,
         body: JSON.stringify({ body }),
-      },
-      timeoutMs,
+        signal,
+      }),
     );
     if (!patchRes.ok) {
       throw new Error(`更新 PR 评论失败: HTTP ${patchRes.status}`);
@@ -553,16 +554,14 @@ export async function upsertPrComment({
     return "updated";
   }
 
-  const postRes = await fetchWithTimeout(
-    fetchImpl,
-    `${baseApi}/issues/${prNumber}/comments`,
-    {
+  const postRes = await withTimeout(timeoutMs, (signal) =>
+    fetchImpl(`${baseApi}/issues/${prNumber}/comments`, {
       method: "POST",
       redirect: "error",
       headers,
       body: JSON.stringify({ body }),
-    },
-    timeoutMs,
+      signal,
+    }),
   );
   if (!postRes.ok) {
     throw new Error(`创建 PR 评论失败: HTTP ${postRes.status}`);

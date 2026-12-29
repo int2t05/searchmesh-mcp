@@ -42,7 +42,7 @@ describe("checkProcessDocPath", () => {
 });
 
 describe("checkNoTestSkips (AST)", () => {
-  it("detects skip/todo/only calls across wrappers and static element access", () => {
+  it("detects skip/todo/only/skipIf/runIf calls across wrappers, .each chains, and static expressions", () => {
     const skipCases = [
       'it.skip("x", () => {});',
       'test.todo("x");',
@@ -53,6 +53,14 @@ describe("checkNoTestSkips (AST)", () => {
       'test.skip.bind(null)("x", () => {});',
       'it.concurrent.skip("x", () => {});',
       'it.only.skip("x", () => {});',
+      'test.skipIf(cond)("x", () => {});',
+      'it.runIf(cond)("x", () => {});',
+      'describe["skip" + "If"](cond)("s", () => {});',
+      'it[`${"sk"}ip`]("x", () => {});',
+      'it.each([1, 2]).skip("x %i", () => {});',
+      'test.concurrent.each([1]).todo("x %i");',
+      'describe.each([1]).skipIf(cond)("s %i", () => {});',
+      'it.each`a\n${1}`.skip("x", () => {});',
     ];
     for (const code of skipCases) {
       const errors = checkNoTestSkips("tests/sample.test.ts", code);
@@ -66,6 +74,8 @@ describe("checkNoTestSkips (AST)", () => {
       'describe["only"]("s", () => {});',
       'it.only.apply(null, ["x", () => {}]);',
       'test.concurrent.only("x", () => {});',
+      'it.each([1, 2]).only("x %i", () => {});',
+      'test.each`a\n${1}`.only("x", () => {});',
     ];
     for (const code of onlyCases) {
       const errors = checkNoTestSkips("tests/sample.test.ts", code);
@@ -87,14 +97,17 @@ describe("checkNoTestSkips (AST)", () => {
     }
   });
 
-  it("ignores mentions in comments, strings, templates, and non-test objects", () => {
+  it("ignores mentions in comments, strings, templates, normal .each, and non-test objects", () => {
     const code = [
       '// it.skip("comment", () => {})',
       '/* describe.only("block", () => {}) */',
       'const s = "test.todo()";',
       "const t = `it.only()`;",
+      'it.each([1, 2])("ok %i", () => {});',
       'sanitizeProviderExtras({ only: undefined }, ["secret"]);',
       'obj.skip("not a test");',
+      'obj.skipIf(cond)("not a test");',
+      'items.each([1]).skip("not a test");',
     ].join("\n");
     expect(checkNoTestSkips("tests/clean.test.ts", code)).toEqual([]);
   });

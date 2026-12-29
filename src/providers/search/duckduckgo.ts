@@ -3,7 +3,7 @@
  */
 import { parseHTML } from "linkedom";
 import { ProviderError } from "../../core/errors.js";
-import { MAX_HTML_PARSE_CHARS, assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
+import { assertHtmlParseLength, assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
 import type {
   Freshness,
   ProviderContext,
@@ -115,13 +115,7 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
 
       await assertHttpOk(response, "duckduckgo", ctx.config.secrets);
       const html = await readResponseTextWithLimit(response, ctx.maxBytes);
-      // 限制 HTML 字符长度，降低 linkedom 在极长或深层嵌套文档上的解析开销。
-      if (html.length > MAX_HTML_PARSE_CHARS) {
-        throw new ProviderError(
-          "invalid_response",
-          `HTML document exceeds maximum length of ${MAX_HTML_PARSE_CHARS} characters`,
-        );
-      }
+      assertHtmlParseLength(html);
 
       let document: Document;
       try {

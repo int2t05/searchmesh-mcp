@@ -87,12 +87,7 @@ export function redactAndSummarizeErrorText(
 ): string {
   // 先脱敏再截断，避免密钥跨截断边界泄露前缀。
   const normalized = redactSecrets(text, secrets).replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxLength) {
-    return normalized;
-  }
-  return maxLength > 3
-    ? `${normalized.slice(0, maxLength - 3)}...`
-    : normalized.slice(0, maxLength);
+  return truncateText(normalized, maxLength);
 }
 
 export function toDegradationEntry(

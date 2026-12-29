@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { staticString, unwrapExpr } from "./ast-utils.mjs";
 
 const ROOT = process.cwd();
 const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets"]);
@@ -24,8 +25,9 @@ const PROCESS_DOC_PATTERN = /(^|[-_.])(plan|spec|ticket|todo|wip|notes)([-_.]|\.
 
 const TEST_SKIP_RECEIVERS = new Set(["test", "it", "describe", "suite", "t"]);
 const TEST_OPTION_CALLEES = new Set(["test", "it", "describe", "suite"]);
-const TEST_SKIP_KEYS = new Set(["skip", "todo"]);
-const TEST_CHAIN_WRAPPERS = new Set(["call", "apply", "bind", "only", "concurrent"]);
+const TEST_SKIP_KEYS = new Set(["skip", "todo", "skipIf", "runIf"]);
+const TEST_OPTION_SKIP_KEYS = new Set(["skip", "todo"]);
+const TEST_CHAIN_WRAPPERS = new Set(["call", "apply", "bind", "only", "concurrent", "each"]);
 const NO_TEST_SKIP_HINT = "严禁静默跳过或聚焦单个测试";
 
 function toPosix(filePath) {
@@ -240,61 +242,6 @@ function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   }
 }
 
-function readStringLiteral(node) {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-    return node.text;
-  }
-  return null;
-}
-
-function unwrapExpr(expr) {
-  let cur = expr;
-  while (
-    ts.isParenthesizedExpression(cur) ||
-    ts.isAsExpression(cur) ||
-    ts.isTypeAssertionExpression(cur) ||
-    ts.isSatisfiesExpression(cur) ||
-    ts.isNonNullExpression(cur)
-  ) {
-    cur = cur.expression;
-  }
-  return cur;
-}
-
-function staticValue(expr) {
-  const unwrapped = unwrapExpr(expr);
-  if (ts.isNumericLiteral(unwrapped)) return Number(unwrapped.text);
-  if (unwrapped.kind === ts.SyntaxKind.TrueKeyword) return true;
-  if (unwrapped.kind === ts.SyntaxKind.FalseKeyword) return false;
-  if (unwrapped.kind === ts.SyntaxKind.NullKeyword) return null;
-  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
-    return unwrapped.text;
-  }
-  if (
-    ts.isBinaryExpression(unwrapped) &&
-    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
-  ) {
-    const left = staticValue(unwrapped.left);
-    const right = staticValue(unwrapped.right);
-    return left === undefined || right === undefined ? undefined : left + right;
-  }
-  if (ts.isTemplateExpression(unwrapped)) {
-    let text = unwrapped.head.text;
-    for (const span of unwrapped.templateSpans) {
-      const value = staticValue(span.expression);
-      if (value === undefined) return undefined;
-      text += value + span.literal.text;
-    }
-    return text;
-  }
-  return undefined;
-}
-
-function staticString(expr) {
-  const value = staticValue(expr);
-  return typeof value === "string" ? value : null;
-}
-
 function getMemberAccess(node) {
   const unwrapped = unwrapExpr(node);
   if (ts.isPropertyAccessExpression(unwrapped)) {
@@ -303,6 +250,19 @@ function getMemberAccess(node) {
   if (ts.isElementAccessExpression(unwrapped)) {
     const name = staticString(unwrapped.argumentExpression);
     if (name !== null) return { target: unwrapped.expression, name };
+  }
+  return null;
+}
+
+function unwrapEachCall(node) {
+  const unwrapped = unwrapExpr(node);
+  if (ts.isCallExpression(unwrapped)) {
+    const inner = getMemberAccess(unwrapped.expression);
+    if (inner?.name === "each") return inner;
+  }
+  if (ts.isTaggedTemplateExpression(unwrapped)) {
+    const inner = getMemberAccess(unwrapped.tag);
+    if (inner?.name === "each") return inner;
   }
   return null;
 }
@@ -336,7 +296,7 @@ export function checkProcessDocPath(relPath) {
   return [];
 }
 
-/** 剥离 .call / .apply / .bind / .only / .concurrent 包装，提取内层 test/it/describe/suite/t 的 skip/todo 及测试入口的 only。 */
+/** 剥离 .call / .apply / .bind / .only / .concurrent / .each(...) 包装，提取内层 test/it/describe/suite/t 的 skip/todo/skipIf/runIf 及测试入口的 only。 */
 function findTestSkipAccess(callee) {
   let cur = getMemberAccess(callee);
   let matched = null;
@@ -348,7 +308,7 @@ function findTestSkipAccess(callee) {
       if (ts.isIdentifier(target) && allowedReceivers.has(target.text)) {
         return { receiver: target.text, key: matched };
       }
-      cur = getMemberAccess(target);
+      cur = getMemberAccess(target) ?? unwrapEachCall(target);
       continue;
     }
     if (TEST_CHAIN_WRAPPERS.has(cur.name)) {
@@ -358,7 +318,7 @@ function findTestSkipAccess(callee) {
           return { receiver: target.text, key: matched };
         }
       }
-      cur = getMemberAccess(target);
+      cur = getMemberAccess(target) ?? unwrapEachCall(target);
       continue;
     }
     break;
@@ -367,9 +327,9 @@ function findTestSkipAccess(callee) {
 }
 
 /**
- * 基于 TypeScript AST 禁止测试代码出现 skip / todo / only：
- * - 拦截 test/it/describe/suite/t 的 .skip() / .todo() 及 test/it/describe/suite 的 .only()
- *   （含括号、可选链、静态下标与 .call/.apply/.bind/.only 链式调用）；
+ * 基于 TypeScript AST 禁止测试代码出现 skip / todo / only / skipIf / runIf：
+ * - 拦截 test/it/describe/suite/t 的 .skip() / .todo() / .skipIf() / .runIf() 及 test/it/describe/suite 的 .only()
+ *   （含括号、可选链、静态下标/拼接/模板字面量及 .call/.apply/.bind/.only/.concurrent/.each() 链式调用）；
  * - 拦截 test/it/describe/suite 及其 .only 变体选项对象中的 skip / todo / only 属性。
  */
 export function checkNoTestSkips(file, code) {
@@ -415,7 +375,7 @@ export function checkNoTestSkips(file, code) {
               violations.push(
                 `[no-test-only] ${normFile}:${lineOfNode(source, prop)} 禁止在测试选项中使用 only`,
               );
-            } else if (key !== null && TEST_SKIP_KEYS.has(key)) {
+            } else if (key !== null && TEST_OPTION_SKIP_KEYS.has(key)) {
               violations.push(
                 `[no-test-skip] ${normFile}:${lineOfNode(source, prop)} 禁止在测试选项中使用 ${key}，${NO_TEST_SKIP_HINT}`,
               );
@@ -478,7 +438,7 @@ export function extractConfigEnvVars(source) {
       ts.isIdentifier(node.arguments[0]) &&
       node.arguments[0].text === "env"
     ) {
-      const name = readStringLiteral(node.arguments[1]);
+      const name = staticString(node.arguments[1]);
       if (name !== null && envNamePattern.test(name)) {
         vars.add(name);
       }
@@ -488,7 +448,7 @@ export function extractConfigEnvVars(source) {
       node.expression.text === "env" &&
       node.argumentExpression !== undefined
     ) {
-      const name = readStringLiteral(node.argumentExpression);
+      const name = staticString(node.argumentExpression);
       if (name !== null && envNamePattern.test(name)) {
         vars.add(name);
       }
@@ -524,7 +484,7 @@ export function extractRegisteredTools(source) {
       node.expression.name.text === "registerTool" &&
       node.arguments.length >= 1
     ) {
-      const name = readStringLiteral(node.arguments[0]);
+      const name = staticString(node.arguments[0]);
       if (name !== null) {
         tools.add(name);
       }
@@ -556,7 +516,7 @@ export function extractMetaVersion(source) {
         decl.name.text === "PACKAGE_VERSION" &&
         decl.initializer !== undefined
       ) {
-        version = readStringLiteral(decl.initializer);
+        version = staticString(decl.initializer);
       }
     }
   }

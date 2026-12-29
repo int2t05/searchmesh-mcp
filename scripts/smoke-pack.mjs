@@ -144,6 +144,24 @@ function assertRuntimeDependenciesDeclared(unpackedPackageDir) {
   return importedDeps.size;
 }
 
+function runNpmPack(tmpDir) {
+  // 优先通过当前 Node 调用 npm-cli.js，避免 Windows 下 execFileSync("npm") 触发 ENOENT 且无需 shell: true
+  const npmExecPath = process.env.npm_execpath;
+  const bundledCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  const packArgs = ["pack", "--pack-destination", tmpDir];
+  const execOpts = { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+
+  if (npmExecPath && existsSync(npmExecPath)) {
+    execFileSync(process.execPath, [npmExecPath, ...packArgs], execOpts);
+    return;
+  }
+  if (process.platform === "win32" && existsSync(bundledCli)) {
+    execFileSync(process.execPath, [bundledCli, ...packArgs], execOpts);
+    return;
+  }
+  execFileSync("npm", packArgs, execOpts);
+}
+
 async function main() {
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "searchmesh-pack-"));
   const nodeModulesLink = path.join(tmpDir, "node_modules");
@@ -151,11 +169,7 @@ async function main() {
   let transport = null;
 
   try {
-    execFileSync("npm", ["pack", "--pack-destination", tmpDir], {
-      cwd: ROOT,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    runNpmPack(tmpDir);
 
     const tarballs = readdirSync(tmpDir).filter((name) => name.endsWith(".tgz"));
     assert.equal(tarballs.length, 1, `expected exactly 1 tarball, found: ${JSON.stringify(tarballs)}`);
@@ -184,14 +198,19 @@ async function main() {
     const firstLine = readFileSync(packedEntry, "utf8").split(/\r?\n/, 1)[0];
     assert.equal(firstLine, "#!/usr/bin/env node", `unexpected shebang: ${firstLine}`);
 
-    const mode = statSync(packedEntry).mode;
-    assert.ok((mode & 0o111) !== 0, `package/dist/index.js is not executable (mode=${mode.toString(8)})`);
+    if (process.platform !== "win32") {
+      const mode = statSync(packedEntry).mode;
+      assert.ok(
+        (mode & 0o111) !== 0,
+        `package/dist/index.js is not executable (mode=${mode.toString(8)})`,
+      );
+    }
 
     const depCount = assertRuntimeDependenciesDeclared(path.join(tmpDir, "package"));
 
-    // 使用 realpathSync 兼容主仓与 worktree 下的 node_modules，纯离线模拟安装依赖
+    // 使用 realpathSync 兼容主仓与 worktree 下的 node_modules，Windows 使用 junction 免特权模拟安装依赖
     const realNodeModules = realpathSync(path.resolve(ROOT, "node_modules"));
-    symlinkSync(realNodeModules, nodeModulesLink);
+    symlinkSync(realNodeModules, nodeModulesLink, process.platform === "win32" ? "junction" : "dir");
 
     transport = new StdioClientTransport({
       command: process.execPath,
