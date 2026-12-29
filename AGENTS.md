@@ -37,7 +37,7 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 
 ## 验证坑位、合入门禁与清理
 
-- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。新克隆仓库执行 `git config core.hooksPath .githooks` 启用轻量 `pre-push` 静态校验（`check:docs` + `lint` + `typecheck`）。
+- **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → `check:boundaries`（AST 自检与源码扫描）→ 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。新克隆仓库执行 `git config core.hooksPath .githooks` 启用轻量 `pre-push` 静态校验（`check:docs` + `lint` + `typecheck`）。
 - **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 联接/软链。否则验证前可临时 `mklink /J node_modules <主仓>/node_modules`（macOS/Linux 用 `ln -s`），结束立即 `rmdir node_modules` / `rm node_modules`（禁止用 `rm -rf`）。
 - **Codex CLI 沙箱**：Windows 沙箱可能无法拉起子进程（`spawn EPERM`），改完即交主环境跑 `npm run verify`。
 - **自动合入门禁（全过即自动 squash 合入，否则贴 `needs-human`）**：

@@ -18,6 +18,19 @@ flowchart LR
 
 核心逻辑与 `stdio` 传输层完全解耦：MCP Server 只是薄壳，负责参数校验与响应序列化；所有路由、缓存、限流、熔断、SSRF 防护与融合均收拢在 `SearchMesh` 深模块内。
 
+## 依赖边界
+
+上图表示运行时调用。源码依赖遵循 [ADR 0005](adr/0005-five-domain-boundaries-and-deep-mesh.md) 的五域单向 DAG，箭头从引用者指向依赖。
+
+1. **Foundation** 只依赖更低层。L2（`http/config`）→ L1（`errors/url/ip`）→ L0（`meta/types`），允许 L2 直接引用 L0。
+2. **Shell** 包含入口与服务端，其他域禁止导入这两个文件。仅 `server.ts` 可装配默认 Provider 与网络、配置和编排实现；检查器拦截其他文件同时引用 `providers/`、`config`、`proxy`、`ssrf`、`mesh` 中任意 3 类及以上模块。
+3. **Orchestration** 跨域只依赖底座，经注入接收 Provider、出站请求和入口 URL 校验，禁止导入适配器或网络实现。
+4. **Adapters** 只依赖底座中除 `config` 外的模块；直连抓取仅放行 `readability.ts` 从 `src/core/ssrf.ts` 具名导入 `ssrfSafeFetch`，默认注册表工厂 `src/providers/index.ts` 仅放行从 `src/core/registry.ts` 具名导入 `ProviderRegistry`（二者均禁再导出）。Search 与 Fetch 不互引，同类实现不互引，仅允许各级索引汇集下级模块及同目录复用 `search/shared.ts` 或 `fetch/text.ts`。
+5. 仅 `config.ts` 可在运行时读取 `process.env` 或导入 `node:process` / `process`。适配器使用 `ctx.fetch`，禁止导入 `undici`、引用 `globalThis`/`global`/`self` 上的 `fetch` 或裸调 `fetch()`。
+6. **Network Guard** 跨域只依赖底座，内部仅允许 `ssrf` → `proxy`。全部源码禁止文件级循环，包括纯类型依赖。
+
+`npm run verify` 在文档检查后、lint 前运行 `npm run check:boundaries`。脚本先自检，再用 TypeScript AST 扫描 `src/**/*.ts` 的导入、再导出、动态导入、`require` 和运行时访问。未归类文件和非常量动态导入均阻断验证。
+
 ## 对外 MCP 工具面
 
 依据 [ADR 0001](adr/0001-minimal-tool-surface-and-fallback-first.md)，v1 严格暴露 3 个工具：
@@ -53,6 +66,7 @@ flowchart LR
 
 - **`SearchProvider` / `FetchProvider`**：统一扩展契约。每个适配器声明静态元数据（`id`、`kind`、`costTier`、默认 `rateLimitQps`、`isConfigured(config)`，以及可选的 `optionsSchema`、`capabilities`、`maxExtrasBytes`）与执行方法（`search(input, ctx)` 及可选的 `searchWithExtras(input, ctx)` / `fetch(input, ctx)`），接收注入的 `fetch` 与 `AbortSignal` 以保持可测。
 - **`ProviderRegistry`**：按 `id` 注册内置适配器，并按配置顺序输出候选列表。新增内置 **Provider** 只需新增实现文件并在注册表登记，不改动路由器或工具壳。
+- **`src/core/request.ts`**：`SearchMesh` 的内部纯模块，负责请求源规范化、选项校验、候选筛选、缓存键构造与搜索扩展结果对齐。
 - **`Router`**：负责 `fallback` / `fuse` / `free` 执行编排：
   - `fallback`：跳过未配置、处于 `Circuit Breaker` 开启态、限流不可用或 `free` 模式下属 `pay_per_use` 的 **Provider**，按顺序串行执行，遇报错/超时/空结果记录 `Degradation Reason` 并继续下一个。
   - `fuse`（仅 `web_search`）：并发调用最多 `SEARCHMESH_FUSE_MAX_PROVIDERS`（默认 2）个可用源；任一源失败时从后续候选补位；按 `Normalized URL` 去重后以 RRF（`k = 60`）合并排序。

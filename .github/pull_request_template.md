@@ -12,6 +12,7 @@ Closes #
 
 自动验证：
 - [ ] `npm run check:docs`
+- [ ] `npm run check:boundaries`
 - [ ] `npm run lint`
 - [ ] `npm run typecheck`
 - [ ] `npm run test:coverage`
