@@ -121,7 +121,7 @@ npm run check:audit
 
 `npm run verify` 包含：`check:docs`（Markdown 相对死链、过程性文档拦截、已退役标识、测试 `skip`/`todo`/`only`/`skipIf`/`runIf` 与 `.each` 链 AST 禁令、版本与 doc/impl 双向一致性校验）、`check:boundaries`（五域单向依赖、六条硬禁边与循环依赖 AST 检查及负例自检）、类型感知 `lint`（零警告）、`typecheck`（含 `src/`、`tests/`、`scripts/**/*.mjs`、`scripts/**/*.d.mts` 与 `vitest.config.ts`）、`test:coverage`（覆盖率阈值门禁）、`build`（并赋予 `dist/index.js` 可执行权限）、`test:stdio`（`stdio`、CJS `linkedom`、代理与本地 HTTP 集成冒烟）与 `test:pack`（打包白名单、运行时依赖边界与独立启动冒烟）；另有 `npm run check:audit`（`npm audit --audit-level=high`）用于依赖漏洞审计。
 
-本地运行 `npm run test:mutation` 可对六个安全核心模块做 Stryker 变异测试。总分低于 85% 时命令失败，JSON 报告写入 `reports/mutation/mutation.json`。[mutation.yml](./.github/workflows/mutation.yml) 每周日北京时间 10:00 运行，也可手动触发。变异测试不纳入 `verify` 或 PR 门禁。
+本地运行 `npm run test:mutation`（需 Node ≥ 22.18.0）可对六个安全核心模块做 Stryker 变异测试。总分低于 85% 时命令失败，JSON 报告写入 `reports/mutation/mutation.json`。[mutation.yml](./.github/workflows/mutation.yml) 每周日北京时间 10:00 运行，也可手动触发。变异测试不纳入 `verify` 或 PR 门禁。
 
 ## 真实渠道冒烟验证（可选）
 

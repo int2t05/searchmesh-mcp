@@ -2,6 +2,7 @@ name: Mutation
 
 on:
   schedule:
+    # 每周日北京时间 10:00（UTC 02:00）
     - cron: "0 2 * * 0"
   workflow_dispatch:
 
