@@ -777,12 +777,14 @@ describe("ssrfSafeFetch", () => {
   });
 
   it("重定向响应 body.cancel 抛错时仍安全跟随下一跳", async () => {
+    let cancelled = false;
     const mockFetch = vi
-      .fn<typeof globalThis.fetch>()
+      .fn<FetchLike>()
       .mockImplementationOnce(() => {
         const res = new Response(
           new ReadableStream({
             cancel() {
+              cancelled = true;
               return Promise.reject(new Error("cancel boom"));
             },
           }),
@@ -798,6 +800,7 @@ describe("ssrfSafeFetch", () => {
       { fetch: mockFetch, lookup: publicLookup },
     );
 
+    expect(cancelled).toBe(true);
     expect(out.finalUrl).toBe("https://example.com/final");
     expect(await out.response.text()).toBe("done");
     expect(mockFetch).toHaveBeenCalledTimes(2);
