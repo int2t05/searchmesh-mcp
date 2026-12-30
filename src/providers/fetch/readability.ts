@@ -37,15 +37,17 @@ function extractContentType(response: Response): string {
   return header.split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
-function fallbackTitle(document: { title?: string | null }): string {
-  return document.title?.trim() ?? "";
+// linkedom 运行时可能返回空 title/body（类型声明未体现），统一放宽入参以保留防御分支。
+interface FallbackDocument {
+  title?: string | null;
+  body: {
+    innerHTML: string;
+    textContent?: string | null;
+    querySelectorAll: ParentNode["querySelectorAll"];
+  } | null;
 }
 
-function fallbackHtml(document: { body: HTMLElement | null }): string {
-  return document.body?.innerHTML ?? "";
-}
-
-function extractFallbackBodyText(document: { body: ParentNode | null }): string {
+function extractFallbackBodyText(document: FallbackDocument): string {
   const body = document.body;
   if (body === null) {
     return "";
@@ -116,15 +118,16 @@ export class ReadabilityFetchProvider implements FetchProvider {
     try {
       const { document } = parseHTML(rawBody);
       const article = new Readability(document).parse();
+      const fallbackDoc: FallbackDocument = document;
       const articleTitle = article?.title?.trim();
-      const title = articleTitle?.length ? articleTitle : fallbackTitle(document);
+      const title = articleTitle?.length ? articleTitle : (fallbackDoc.title?.trim() ?? "");
 
       const content =
         input.format === "markdown"
           ? normalizeWhitespace(
-              turndownService.turndown(article?.content ?? fallbackHtml(document)),
+              turndownService.turndown(article?.content ?? fallbackDoc.body?.innerHTML ?? ""),
             )
-          : normalizeWhitespace(article?.textContent ?? extractFallbackBodyText(document));
+          : normalizeWhitespace(article?.textContent ?? extractFallbackBodyText(fallbackDoc));
 
       return { url: input.url, finalUrl, title, content };
     } catch (err) {

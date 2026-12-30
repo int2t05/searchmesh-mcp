@@ -150,7 +150,10 @@ export function appendDomainOperators(
 
   const includes = sanitizeDomains(includeDomains);
   if (includes.length === 1) {
-    parts.push(`site:${String(includes[0])}`);
+    const onlyInclude = includes[0];
+    if (onlyInclude !== undefined) {
+      parts.push(`site:${onlyInclude}`);
+    }
   } else if (includes.length > 1) {
     parts.push(`(${includes.map((domain) => `site:${domain}`).join(" OR ")})`);
   }
