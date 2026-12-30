@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ function createIndexSymlink(): string {
   tempLinks.push(link);
   let linkPath = link;
   if (process.platform === "win32") {
+    // Windows 无特权环境无法建文件软链，改用指向父目录的 junction 模拟别名入口。
     symlinkSync(path.dirname(INDEX_PATH), link, "junction");
     linkPath = path.join(link, path.basename(INDEX_PATH));
   } else {
@@ -43,12 +44,25 @@ afterEach(() => {
   vi.doUnmock("../src/server.js");
   vi.resetModules();
   restoreEnv();
+  let firstError: Error | undefined;
   while (tempLinks.length > 0) {
     const link = tempLinks.pop();
-    if (link !== undefined) {
-      if (existsSync(link)) unlinkSync(link);
+    if (link === undefined) continue;
+    try {
+      try {
+        unlinkSync(link);
+      } catch (err) {
+        if (!(err !== null && typeof err === "object" && "code" in err && err.code === "ENOENT")) {
+          throw err;
+        }
+      }
       rmdirSync(path.dirname(link));
+    } catch (err) {
+      firstError ??= err instanceof Error ? err : new Error(String(err));
     }
+  }
+  if (firstError !== undefined) {
+    throw firstError;
   }
 });
 

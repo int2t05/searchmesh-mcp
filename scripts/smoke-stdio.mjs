@@ -1,7 +1,7 @@
 // 构建后真实 stdio 子进程、软链入口与本地 HTTP 集成冒烟（纯离线、零外网、零真实 API Key）
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
@@ -267,20 +267,20 @@ async function runDirectStdioSmoke() {
 }
 
 async function runSymlinkStdioSmoke() {
-  const { realpathSync } = await import("node:fs");
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "searchmesh-symlink-"));
   const symlinkPath = path.join(tmpDir, "searchmesh-bin");
   let linked = false;
   try {
     let aliasPath = symlinkPath;
     if (process.platform === "win32") {
+      // Windows 无特权环境无法建文件软链，改用指向父目录的 junction 模拟别名入口。
       symlinkSync(path.dirname(DIST_ENTRY), symlinkPath, "junction");
       aliasPath = path.join(symlinkPath, path.basename(DIST_ENTRY));
     } else {
       symlinkSync(DIST_ENTRY, symlinkPath);
     }
     linked = true;
-    assert.notEqual(aliasPath, DIST_ENTRY);
+    assert.notEqual(path.resolve(aliasPath), path.resolve(DIST_ENTRY));
     assert.equal(realpathSync(aliasPath), realpathSync(DIST_ENTRY));
     await withStdioClient(aliasPath, {}, async (client) => {
       const statusResult = await client.callTool({ name: "providers_status", arguments: {} });
@@ -288,8 +288,24 @@ async function runSymlinkStdioSmoke() {
       assertProvidersShape(parseToolPayload(statusResult));
     });
   } finally {
-    if (linked) unlinkSync(symlinkPath);
-    rmSync(tmpDir, { recursive: true, force: true });
+    let linkRemoved = !linked;
+    if (linked) {
+      try {
+        unlinkSync(symlinkPath);
+        linkRemoved = true;
+      } catch (err) {
+        if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+          linkRemoved = true;
+        } else {
+          console.error(`smoke:stdio failed to remove link ${symlinkPath}:`, err);
+          process.exitCode = 1;
+        }
+      }
+    }
+    // 仅在链接确认移除后再递归删临时目录，避免误删 dist/。
+    if (linkRemoved) {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
 }
 
