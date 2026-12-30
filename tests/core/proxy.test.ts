@@ -347,6 +347,21 @@ describe("createProxyFetch", () => {
       });
       await client.fetch(`http://127.0.0.1:${String(targetPort)}/empty`, { method: "POST" });
       await client.fetch(`http://127.0.0.1:${String(targetPort)}/null`, { method: "POST", body: null });
+      const base = `http://127.0.0.1:${String(targetPort)}`;
+      for (const method of ["GET", "HEAD"]) {
+        const response = await client.fetch(base + "/" + method, { method, body: "ignored" });
+        await response.arrayBuffer();
+      }
+      const bodies: Record<string, BodyInit> = {
+        text: "你好",
+        params: new URLSearchParams({ q: "a b&c" }),
+        buffer: new Uint8Array([65, 0, 66]).buffer,
+        bytes: new Uint8Array([88, 89, 90]).subarray(1),
+      };
+      for (const [path, body] of Object.entries(bodies)) {
+        const response = await client.fetch(base + "/" + path, { method: "POST", body });
+        await response.arrayBuffer();
+      }
     } finally {
       await client.close();
     }
@@ -359,7 +374,20 @@ describe("createProxyFetch", () => {
     expect(received[2]?.body).toBe("override-data");
     expect(received[3]?.contentType).toBe("application/octet-stream");
     expect(received[3]?.body).toBe("");
-    expect(received.slice(4)).toEqual([{ path: "/empty", body: "" }, { path: "/null", body: "" }]);
+    expect(received.slice(4)).toStrictEqual([
+      { path: "/empty", body: "" },
+      { path: "/null", body: "" },
+      { path: "/GET", body: "" },
+      { path: "/HEAD", body: "" },
+      { path: "/text", body: "你好", contentType: "text/plain;charset=UTF-8" },
+      {
+        path: "/params",
+        body: "q=a+b%26c",
+        contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+      },
+      { path: "/buffer", body: "A\0B" },
+      { path: "/bytes", body: "YZ" },
+    ]);
   });
 
   it("挂起或已取消的 ReadableStream 请求体在 abort 时立刻取消流并抛错", async () => {
@@ -473,4 +501,27 @@ describe("createProxyFetch", () => {
 
     expect(connectTargets).toEqual(["example.invalid:8443"]);
   });
+});
+
+it("IPv6 规则区分接口、末位和端口，非法规则不能绕过", () => {
+  const url = "http://[fe80::1]:8080/";
+  for (const entry of [
+    "fe80::1%eth0", "[fe80::1%eth1]:8080", "fe80::1%eth0/128", "fe80::1%eth1/0",
+    "[fe80::1]8080", "[fe80::1]:+8080", "[fe80::1]:8080x", "[fe80::1]:80",
+    "[fe80::1", "[fe80:::1]", "fe80::/128", "fe80::2/127", "fe80::1/129",
+  ]) {
+    expect(shouldBypassProxy(url, entry), entry).toBe(false);
+  }
+  for (const entry of ["fe80::1", "[fe80::1]", "[fe80::1]:8080", "fe80::/127", "fe80::1/128"]) {
+    expect(shouldBypassProxy(url, entry), entry).toBe(true);
+  }
+  expect(shouldBypassProxy("http://[fe80::2]/", "fe80::3/127")).toBe(true);
+  expect(shouldBypassProxy("http://[fe80::2]/", "fe80::3/128")).toBe(false);
+});
+
+it("NO_PROXY 混合逗号、空格、制表符和换行", () => {
+  const entries = "a.test,b.test c.test\td.test\ne.test";
+  for (const host of ["a", "b", "c", "d", "e"]) {
+    expect(shouldBypassProxy("https://" + host + ".test/", entries)).toBe(true);
+  }
 });

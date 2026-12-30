@@ -568,7 +568,22 @@ describe("ssrfSafeFetch", () => {
           { method: "GET" },
           { fetch: globalThis.fetch, lookup },
         ),
-      ).rejects.toMatchObject({ reason: "network_error" });
+      ).rejects.toMatchObject({
+        reason: "network_error",
+        message: "DNS lookup returned no IPv6 addresses for host: pinned.example.invalid",
+      });
+      forceFamily = 4;
+      lookup.mockResolvedValueOnce([{ address: "2606:4700:4700::1111", family: 6 }]);
+      await expect(
+        pinnedSsrfSafeFetch(
+          `http://pinned.example.invalid:${String(addr.port)}/step2`,
+          {},
+          { fetch: globalThis.fetch, lookup },
+        ),
+      ).rejects.toMatchObject({
+        reason: "network_error",
+        message: "DNS lookup returned no IPv4 addresses for host: pinned.example.invalid",
+      });
     } finally {
       vi.doUnmock("undici");
       vi.resetModules();
@@ -805,4 +820,68 @@ describe("ssrfSafeFetch", () => {
     expect(await out.response.text()).toBe("done");
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("IP 前缀边界", () => {
+  it.each([
+    ["100.63.255.255", "100.64.0.0", "100.127.255.255", "100.128.0.0"],
+    ["172.15.255.255", "172.16.0.0", "172.31.255.255", "172.32.0.0"],
+    ["198.17.255.255", "198.18.0.0", "198.19.255.255", "198.20.0.0"],
+    ["169.253.255.255", "169.254.0.0", "169.254.255.255", "169.255.0.0"],
+    ["192.167.255.255", "192.168.0.0", "192.168.255.255", "192.169.0.0"],
+    ["191.255.255.255", "192.0.0.0", "192.0.0.255", "192.0.1.0"],
+    ["192.0.1.255", "192.0.2.0", "192.0.2.255", "192.0.3.0"],
+    ["198.51.99.255", "198.51.100.0", "198.51.100.255", "198.51.101.0"],
+    ["203.0.112.255", "203.0.113.0", "203.0.113.255", "203.0.114.0"],
+  ])("从 %s 起检查保留段内外相邻地址", (before, first, last, after) => {
+    expect([before, first, last, after].map(isBlockedIp)).toEqual([false, true, true, false]);
+  });
+
+  it.each(["0:0:0:0:0:0", "0:0:0:0:ffff:0", "0:0:0:0:0:ffff", "64:ff9b:0:0:0:0"])(
+    "%s 的六段前缀均须精确匹配",
+    (prefix) => {
+      expect(isBlockedIp(prefix + ":10.0.0.1")).toBe(true);
+      const parts = prefix.split(":");
+      parts.forEach((part, index) => {
+        const changed = [...parts];
+        // 避开本地 NAT64 保留段 64:ff9b:1::/48。
+        const bit = prefix.startsWith("64:") && index === 2 ? 2 : 1;
+        changed[index] = (Number.parseInt(part, 16) ^ bit).toString(16);
+        for (const suffix of ["10.0.0.1", "93.184.216.34"]) {
+          const ip = [...changed, suffix].join(":");
+          expect(isBlockedIp(ip), ip).toBe(false);
+        }
+      });
+    },
+  );
+
+  it("区分本地 NAT64、Teredo、丢弃段及相邻前缀", () => {
+    expect(isBlockedIp("64:ff9b:1::127.0.0.1")).toBe(true);
+    expect(isBlockedIp("100:0:0:0:1::1")).toBe(true);
+    for (const ip of [
+      "65:ff9b:1::1", "64:ff9a:1::1", "2000::1", "2001:1::1", "2000:db8::1",
+      "101::1", "100:1::1", "100:0:1::1", "100:0:0:1::1",
+    ]) {
+      expect(isBlockedIp(ip), ip).toBe(false);
+    }
+  });
+});
+
+it("DNS 成功和失败均移除中止监听器，普通异常即使带 timeout 也转为 blocked_url", async () => {
+  const { getEventListeners } = await import("node:events");
+  const { signal } = new AbortController();
+  const lookup = vi.fn<DnsLookupFn>()
+    .mockResolvedValueOnce([{ family: 4, address: "8.8.8.8" }])
+    .mockRejectedValueOnce({ reason: "timeout" })
+    .mockRejectedValueOnce(new ProviderError("network_error", "offline"));
+  const url = "https://example.com/";
+  await assertSafePublicUrl(url, lookup, signal);
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await expect(assertSafePublicUrl(url, lookup, signal)).rejects.toMatchObject({
+      reason: "blocked_url",
+      message: "DNS lookup failed for host: example.com",
+    });
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  }
 });

@@ -50,6 +50,8 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 
 ## 硬边界与索引
 
+[变异测试工作流](./.github/workflows/mutation.yml) 每周或手动运行 `npm run test:mutation`，不纳入 PR 门禁。
+
 机械守卫见 [check-docs.mjs](./scripts/check-docs.mjs)，正反例见 [check-docs.test.ts](./tests/scripts/check-docs.test.ts)，运行 `npm run check:docs`；云端 PR 审查脚本见 [ci-llm-review.mjs](./scripts/ci-llm-review.mjs) 与 [ci-llm-review.test.ts](./tests/scripts/ci-llm-review.test.ts)。
 
 - 保留 [LICENSE](./LICENSE) 中 `int2t05` MIT 版权声明；保持 `main` 受保护。

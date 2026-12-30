@@ -160,3 +160,72 @@ describe("extras helpers", () => {
     expect(summary).toContain("[REDACT");
   });
 });
+
+describe("extras 精确字节预算", () => {
+  function checkBudget(raw: Record<string, unknown>, kept: Record<string, unknown>): void {
+    const expected = { ...kept, extras_truncated: true };
+    const budget = Buffer.byteLength(JSON.stringify(expected));
+    expect(Buffer.byteLength(JSON.stringify(raw))).toBeGreaterThan(budget);
+    expect(sanitizeProviderExtras(raw, [], budget)).toStrictEqual(expected);
+  }
+
+  it("按 UTF-8 字节优先缩短数组内最大字符串，同长保留后者", () => {
+    const large = "界".repeat(40);
+    const other = { short: ["a".repeat(50)], numbers: [1, 2, 3] };
+    checkBudget(
+      { ...other, values: ["", large, large, "end"] },
+      { ...other, values: ["", "界".repeat(17) + "...", large, "end"] },
+    );
+  });
+
+  it("跨顶层、数组与嵌套对象比较字符串大小", () => {
+    const large = "x".repeat(81);
+    const reduced = "x".repeat(37) + "...";
+    const fields = { a: "first", b: "last" };
+    checkBudget(
+      { ...fields, nested: [{ text: large }], tail: "tail" },
+      { ...fields, nested: [{ text: reduced }], tail: "tail" },
+    );
+    checkBudget(
+      { a: "a", text: large, nested: { text: large }, b: "b" },
+      { a: "a", text: reduced, nested: { text: large }, b: "b" },
+    );
+  });
+
+  it("四字符清空，五字符减半，刚好够用时停止", () => {
+    for (const [value, kept] of [["abcd", ""], ["abcde", "ab"]] as const) {
+      const raw = { value, extras_truncated: true };
+      const expected = { value: kept, extras_truncated: true };
+      expect(sanitizeProviderExtras(raw, [], Buffer.byteLength(JSON.stringify(expected))))
+        .toStrictEqual(expected);
+    }
+  });
+
+  it("优先弹出最长数组末项，同长时先处理首个数组", () => {
+    const tail = { a: 123456789, b: 987654321, c: true };
+    const rest = { other: [1, 2, 3], end: [1] };
+    checkBudget(
+      { start: [0], nested: { items: [1, 2, tail] }, ...rest },
+      { start: [0], nested: { items: [1, 2] }, ...rest },
+    );
+  });
+
+  it("先删除最大顶层键，预算不足以保留标记时返回 undefined", () => {
+    const key = "k".repeat(40);
+    checkBudget({ a: 1, [key]: true, b: [] }, { a: 1, b: [] });
+    checkBudget({ [key]: 1 }, {});
+    expect(sanitizeProviderExtras({ [key]: 1 }, [], 24)).toBeUndefined();
+    expect(sanitizeProviderExtras({ constructor: 1, prototype: [], ["__proto__"]: 2 }, []))
+      .toBeUndefined();
+    expect(sanitizeProviderExtras({ items: [] }, [])).toStrictEqual({ items: [] });
+  });
+
+  it("跳过循环引用后继续检查数组后续元素", () => {
+    const items: unknown[] = [];
+    const root = { items };
+    items.push(root, items, null);
+    expect(findForbiddenOptionKey(root)).toBeUndefined();
+    items.push({ nested: { prototype: true } });
+    expect(findForbiddenOptionKey(root)).toBe("prototype");
+  });
+});
