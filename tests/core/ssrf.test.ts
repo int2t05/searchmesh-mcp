@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
 import {
   assertSafePublicUrl,
@@ -6,6 +6,29 @@ import {
   ssrfSafeFetch,
 } from "../../src/core/ssrf.js";
 import type { DnsLookupFn, FetchLike } from "../../src/core/types.js";
+
+describe("defaultDnsLookup", () => {
+  afterEach(() => {
+    vi.doUnmock("node:dns/promises");
+    vi.resetModules();
+  });
+
+  it("按原顺序请求全部地址并检查第二条记录", async () => {
+    vi.resetModules();
+    const lookup = vi.fn()
+      .mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }])
+      .mockResolvedValueOnce([
+        { address: "8.8.8.8", family: 4 },
+        { address: "::1", family: 6 },
+      ]);
+    vi.doMock("node:dns/promises", () => ({ lookup }));
+    const ssrf = await import("../../src/core/ssrf.js");
+    const url = "https://example.com/";
+    await expect(ssrf.assertSafePublicUrl(url)).resolves.toEqual(new URL(url));
+    expect(lookup).toHaveBeenCalledWith("example.com", { all: true, order: "verbatim" });
+    await expect(ssrf.assertSafePublicUrl(url)).rejects.toThrow("private or reserved IP");
+  });
+});
 
 describe("isBlockedIp", () => {
   it("拦截全部 IPv4 私网、保留、链路本地、云元数据、CGNAT 与组播地址段", () => {
@@ -751,5 +774,32 @@ describe("ssrfSafeFetch", () => {
         new Promise<void>((resolve) => proxyServer.close(() => { resolve(); })),
       ]);
     }
+  });
+
+  it("重定向响应 body.cancel 抛错时仍安全跟随下一跳", async () => {
+    const mockFetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(() => {
+        const res = new Response(
+          new ReadableStream({
+            cancel() {
+              return Promise.reject(new Error("cancel boom"));
+            },
+          }),
+          { status: 302, headers: { location: "https://example.com/final" } },
+        );
+        return Promise.resolve(res);
+      })
+      .mockResolvedValueOnce(new Response("done", { status: 200 }));
+
+    const out = await ssrfSafeFetch(
+      "https://example.com/start",
+      { method: "GET" },
+      { fetch: mockFetch, lookup: publicLookup },
+    );
+
+    expect(out.finalUrl).toBe("https://example.com/final");
+    expect(await out.response.text()).toBe("done");
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 });

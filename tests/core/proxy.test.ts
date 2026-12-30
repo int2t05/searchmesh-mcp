@@ -33,6 +33,10 @@ function closeServer(server: http.Server): Promise<void> {
 }
 
 describe("shouldBypassProxy", () => {
+  it("跳过不匹配的 IPv4 后继续检查后续规则", () => {
+    expect(shouldBypassProxy("http://192.0.2.2/", "192.0.2.1,192.0.2.2")).toBe(true);
+  });
+
   it("支持空值、非法 URL 与通配符 *", () => {
     expect(shouldBypassProxy("http://example.com/", undefined)).toBe(false);
     expect(shouldBypassProxy("http://example.com/", " ,  , ")).toBe(false);
@@ -341,6 +345,8 @@ describe("createProxyFetch", () => {
         method: "POST",
         body: new Blob([], { type: "application/octet-stream" }),
       });
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/empty`, { method: "POST" });
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/null`, { method: "POST", body: null });
     } finally {
       await client.close();
     }
@@ -353,6 +359,7 @@ describe("createProxyFetch", () => {
     expect(received[2]?.body).toBe("override-data");
     expect(received[3]?.contentType).toBe("application/octet-stream");
     expect(received[3]?.body).toBe("");
+    expect(received.slice(4)).toEqual([{ path: "/empty", body: "" }, { path: "/null", body: "" }]);
   });
 
   it("挂起或已取消的 ReadableStream 请求体在 abort 时立刻取消流并抛错", async () => {
