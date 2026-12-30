@@ -260,7 +260,7 @@ describe("ssrfSafeFetch", () => {
   };
 
   it("强制 redirect: manual 并逐跳解析相对重定向", async () => {
-    const seen: Array<{ url: string; redirect?: RequestRedirect }> = [];
+    const seen: { url: string; redirect?: RequestRedirect }[] = [];
     const fetchStub: FetchLike = (input, init) => {
       const url =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -326,7 +326,7 @@ describe("ssrfSafeFetch", () => {
     const loopFetch: FetchLike = () => {
       hops += 1;
       return Promise.resolve(
-        new Response(null, { status: 301, headers: { location: `/hop/${hops}` } }),
+        new Response(null, { status: 301, headers: { location: `/hop/${String(hops)}` } }),
       );
     };
     await expect(
@@ -374,7 +374,7 @@ describe("ssrfSafeFetch", () => {
     try {
       await expect(
         ssrfSafeFetch(
-          `http://rebind.example.invalid:${addr.port}/secret`,
+          `http://rebind.example.invalid:${String(addr.port)}/secret`,
           { method: "GET" },
           { fetch: globalThis.fetch, lookup: privateLookup },
         ),
@@ -389,7 +389,7 @@ describe("ssrfSafeFetch", () => {
       const abortLookup = vi.fn<DnsLookupFn>();
       await expect(
         ssrfSafeFetch(
-          `http://rebind.example.invalid:${addr.port}/aborted`,
+          `http://rebind.example.invalid:${String(addr.port)}/aborted`,
           { method: "GET", signal: preAborted.signal },
           { fetch: globalThis.fetch, lookup: abortLookup },
         ),
@@ -398,7 +398,7 @@ describe("ssrfSafeFetch", () => {
       expect(connections).toBe(0);
     } finally {
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        server.close(() => { resolve(); });
       });
     }
   });
@@ -445,7 +445,7 @@ describe("ssrfSafeFetch", () => {
       throw new Error("Expected TCP server address");
     }
 
-    const observedLookups: Array<{ all: boolean; family: number | undefined; result: unknown }> = [];
+    const observedLookups: { all: boolean; family: number | undefined; result: unknown }[] = [];
     let forceSingleMode = false;
     let forceFamily: number | undefined;
 
@@ -455,7 +455,7 @@ describe("ssrfSafeFetch", () => {
       class RedirectedAgent extends actual.Agent {
         constructor(opts?: ConstructorParameters<typeof actual.Agent>[0]) {
           const connectOpts =
-            typeof opts?.connect === "object" && opts.connect !== null ? opts.connect : undefined;
+            typeof opts?.connect === "object" ? opts.connect : undefined;
           const innerLookup =
             connectOpts !== undefined &&
             "lookup" in connectOpts &&
@@ -512,11 +512,11 @@ describe("ssrfSafeFetch", () => {
 
       // 1. options.all=true + 302 重定向 + 延迟分块响应体不被 agent.close() 截断。
       const redirected = await pinnedSsrfSafeFetch(
-        `http://pinned.example.invalid:${addr.port}/step1`,
+        `http://pinned.example.invalid:${String(addr.port)}/step1`,
         { method: "GET", headers: { "User-Agent": "searchmesh-test" } },
         { fetch: globalThis.fetch, lookup },
       );
-      expect(redirected.finalUrl).toBe(`http://pinned.example.invalid:${addr.port}/step2`);
+      expect(redirected.finalUrl).toBe(`http://pinned.example.invalid:${String(addr.port)}/step2`);
       expect(await redirected.response.text()).toBe("chunk1-chunk2");
       expect(step1Hits).toBe(1);
       expect(step2Hits).toBe(1);
@@ -527,7 +527,7 @@ describe("ssrfSafeFetch", () => {
       // 2. options.all=false 单地址回调分支 + POST 请求体透传。
       forceSingleMode = true;
       const echoed = await pinnedSsrfSafeFetch(
-        `http://pinned.example.invalid:${addr.port}/echo`,
+        `http://pinned.example.invalid:${String(addr.port)}/echo`,
         { method: "POST", body: "hello-pinned" },
         { fetch: globalThis.fetch, lookup },
       );
@@ -541,7 +541,7 @@ describe("ssrfSafeFetch", () => {
       forceFamily = 6;
       await expect(
         pinnedSsrfSafeFetch(
-          `http://pinned.example.invalid:${addr.port}/step2`,
+          `http://pinned.example.invalid:${String(addr.port)}/step2`,
           { method: "GET" },
           { fetch: globalThis.fetch, lookup },
         ),
@@ -550,7 +550,7 @@ describe("ssrfSafeFetch", () => {
       vi.doUnmock("undici");
       vi.resetModules();
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        server.close(() => { resolve(); });
       });
     }
   });
@@ -581,7 +581,7 @@ describe("ssrfSafeFetch", () => {
       clientSocket.once("data", () => {
         if (authority.startsWith("proxied.example.invalid:")) {
           clientSocket.end(
-            `HTTP/1.1 302 Found\r\nLocation: http://rebind.example.invalid:${targetAddr.port}/after-redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+            `HTTP/1.1 302 Found\r\nLocation: http://rebind.example.invalid:${String(targetAddr.port)}/after-redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
           );
           return;
         }
@@ -604,7 +604,7 @@ describe("ssrfSafeFetch", () => {
       class ObservingAgent extends actual.Agent {
         constructor(opts?: ConstructorParameters<typeof actual.Agent>[0]) {
           const connectOpts =
-            typeof opts?.connect === "object" && opts.connect !== null ? opts.connect : undefined;
+            typeof opts?.connect === "object" ? opts.connect : undefined;
           const innerLookup =
             connectOpts !== undefined &&
             "lookup" in connectOpts &&
@@ -647,11 +647,11 @@ describe("ssrfSafeFetch", () => {
     const { ssrfSafeFetch: mockedSsrfSafeFetch } = await import("../../src/core/ssrf.js");
 
     const noProxyClient = mockedCreateProxyFetch({
-      httpProxy: `http://127.0.0.1:${proxyAddr.port}`,
+      httpProxy: `http://127.0.0.1:${String(proxyAddr.port)}`,
       noProxy: "rebind.example.invalid,blocked.example.invalid,timeout.example.invalid",
     });
     const httpsOnlyClient = mockedCreateProxyFetch({
-      httpsProxy: `http://127.0.0.1:${proxyAddr.port}`,
+      httpsProxy: `http://127.0.0.1:${String(proxyAddr.port)}`,
     });
 
     try {
@@ -660,7 +660,7 @@ describe("ssrfSafeFetch", () => {
         Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
       );
       const noProxyRes = await mockedSsrfSafeFetch(
-        `http://rebind.example.invalid:${targetAddr.port}/bypass`,
+        `http://rebind.example.invalid:${String(targetAddr.port)}/bypass`,
         { method: "GET" },
         { fetch: noProxyClient.fetch, lookup: noProxyLookup },
       );
@@ -673,7 +673,7 @@ describe("ssrfSafeFetch", () => {
         Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
       );
       const mismatchRes = await mockedSsrfSafeFetch(
-        `http://mismatch.example.invalid:${targetAddr.port}/direct`,
+        `http://mismatch.example.invalid:${String(targetAddr.port)}/direct`,
         { method: "GET" },
         { fetch: httpsOnlyClient.fetch, lookup: mismatchLookup },
       );
@@ -687,12 +687,12 @@ describe("ssrfSafeFetch", () => {
         Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
       );
       const hopped = await mockedSsrfSafeFetch(
-        `http://proxied.example.invalid:${targetAddr.port}/start`,
+        `http://proxied.example.invalid:${String(targetAddr.port)}/start`,
         { method: "GET" },
         { fetch: noProxyClient.fetch, lookup: hopLookup },
       );
       expect(hopped.finalUrl).toBe(
-        `http://rebind.example.invalid:${targetAddr.port}/after-redirect`,
+        `http://rebind.example.invalid:${String(targetAddr.port)}/after-redirect`,
       );
       expect(await hopped.response.text()).toBe("ok:/after-redirect");
       expect(proxyConnects).toBe(1);
@@ -709,7 +709,7 @@ describe("ssrfSafeFetch", () => {
       );
       await expect(
         mockedSsrfSafeFetch(
-          `http://blocked.example.invalid:${targetAddr.port}/private`,
+          `http://blocked.example.invalid:${String(targetAddr.port)}/private`,
           { method: "GET" },
           { fetch: noProxyClient.fetch, lookup: blockedLookup },
         ),
@@ -725,7 +725,7 @@ describe("ssrfSafeFetch", () => {
           }),
       );
       const pending = mockedSsrfSafeFetch(
-        `http://timeout.example.invalid:${targetAddr.port}/slow-dns`,
+        `http://timeout.example.invalid:${String(targetAddr.port)}/slow-dns`,
         { method: "GET", signal: controller.signal },
         { fetch: noProxyClient.fetch, lookup: hangingLookup },
       );
@@ -747,8 +747,8 @@ describe("ssrfSafeFetch", () => {
       await Promise.all([
         noProxyClient.close(),
         httpsOnlyClient.close(),
-        new Promise<void>((resolve) => targetServer.close(() => resolve())),
-        new Promise<void>((resolve) => proxyServer.close(() => resolve())),
+        new Promise<void>((resolve) => targetServer.close(() => { resolve(); })),
+        new Promise<void>((resolve) => proxyServer.close(() => { resolve(); })),
       ]);
     }
   });

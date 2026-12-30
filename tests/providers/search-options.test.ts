@@ -1,13 +1,22 @@
+import { required, type ParsedResult } from "../required.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
-import type { FetchLike, ProviderContext } from "../../src/core/types.js";
+import type { FetchLike, ProviderContext, SearchProvider } from "../../src/core/types.js";
 import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
 import { createExaSearchProvider } from "../../src/providers/search/exa.js";
 import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
 import { createMcpServer, createSearchMesh } from "../../src/server.js";
 import { readJsonBody } from "./helpers.js";
+
+function searchWithExtras(
+  provider: SearchProvider,
+  ...args: Parameters<NonNullable<SearchProvider["searchWithExtras"]>>
+) {
+  if (!provider.searchWithExtras) throw new Error("Expected searchWithExtras");
+  return provider.searchWithExtras(...args);
+}
 
 interface Harness {
   client: Client;
@@ -55,7 +64,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function parseToolJson<T>(result: unknown): { payload: T; isError: boolean } {
+function parseToolJson(result: unknown): ParsedResult<unknown> {
   if (
     typeof result !== "object" ||
     result === null ||
@@ -76,7 +85,7 @@ function parseToolJson<T>(result: unknown): { payload: T; isError: boolean } {
     throw new Error("Expected first content item to be text");
   }
   const isError = "isError" in result && result.isError === true;
-  return { payload: JSON.parse(first.text) as T, isError };
+  return { payload: JSON.parse(first.text) as unknown, isError };
 }
 
 function isErrorResult(result: unknown): boolean {
@@ -111,7 +120,7 @@ describe("MCP tools/list and providers_status contracts", () => {
 
     const { tools } = await client.listTools();
     const webSearch = tools.find((tool) => tool.name === "web_search");
-    const props = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const props = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
     const providerOptionsSchema = props?.["provider_options"];
     expect(providerOptionsSchema?.["type"]).toBe("object");
     expect(providerOptionsSchema?.["additionalProperties"]).toBe(false);
@@ -119,17 +128,17 @@ describe("MCP tools/list and providers_status contracts", () => {
     const optionNamespaces = providerOptionsSchema?.["properties"] as Record<
       string,
       Record<string, unknown>
-    >;
+    > | undefined;
     expect(Object.keys(optionNamespaces ?? {}).sort()).toEqual(["deepseek", "exa", "tavily"]);
 
     const exaSchemaKeys = Object.keys(
-      (optionNamespaces?.["exa"]?.["properties"] as Record<string, unknown>) ?? {},
+      (optionNamespaces?.["exa"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
     ).sort();
     const tavilySchemaKeys = Object.keys(
-      (optionNamespaces?.["tavily"]?.["properties"] as Record<string, unknown>) ?? {},
+      (optionNamespaces?.["tavily"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
     ).sort();
     const deepseekSchemaKeys = Object.keys(
-      (optionNamespaces?.["deepseek"]?.["properties"] as Record<string, unknown>) ?? {},
+      (optionNamespaces?.["deepseek"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
     ).sort();
 
     expect(exaSchemaKeys).toEqual([
@@ -159,13 +168,13 @@ describe("MCP tools/list and providers_status contracts", () => {
     expect(deepseekSchemaKeys).toEqual(["localization", "need_content", "ori_question"]);
 
     const startDateProp = (
-      optionNamespaces?.["tavily"]?.["properties"] as Record<string, Record<string, unknown>>
+      optionNamespaces?.["tavily"]?.["properties"] as Record<string, Record<string, unknown>> | undefined
     )?.["start_date"];
     expect(startDateProp?.["pattern"]).toBe("^\\d{4}-\\d{2}-\\d{2}$");
 
-    const statusRes = parseToolJson<{
-      providers: Array<{ id: string; capabilities?: { options?: string[]; extras?: string[]; defaults?: string[] } }>;
-    }>(await client.callTool({ name: "providers_status", arguments: { kind: "search" } }));
+    const statusRes = parseToolJson(await client.callTool({ name: "providers_status", arguments: { kind: "search" } })) as ParsedResult<{
+      providers: { id: string; capabilities?: { options?: string[]; extras?: string[]; defaults?: string[] } }[];
+    }>;
     expect(statusRes.isError).toBe(false);
 
     const exaStatus = statusRes.payload.providers.find((p) => p.id === "exa");
@@ -211,7 +220,8 @@ describe("exa thick search adapter", () => {
     const provider = createExaSearchProvider();
     expect(typeof provider.searchWithExtras).toBe("function");
 
-    const batch = await provider.searchWithExtras!(
+    const batch = await searchWithExtras(
+      provider,
       { query: "default exa", maxResults: 5 },
       makeContext(fetchMock, { EXA_API_KEY: "exa-secret" }),
     );
@@ -234,7 +244,8 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const bareBatch = await provider.searchWithExtras!(
+    const bareBatch = await searchWithExtras(
+      provider,
       { query: "bare", maxResults: 5 },
       makeContext(emptyFetch, { EXA_API_KEY: "exa-secret" }),
     );
@@ -285,7 +296,8 @@ describe("exa thick search adapter", () => {
     const ctx = makeContext(fetchMock, { EXA_API_KEY: "exa-secret" });
 
     // highlights: false without summary/text/max_age_hours omits contents entirely
-    await provider.searchWithExtras!(
+    await searchWithExtras(
+      provider,
       {
         query: "no contents",
         maxResults: 3,
@@ -310,7 +322,8 @@ describe("exa thick search adapter", () => {
     expect("contents" in omittedBody).toBe(false);
 
     // Full options with text enabled
-    const deepBatch = await provider.searchWithExtras!(
+    const deepBatch = await searchWithExtras(
+      provider,
       {
         query: "deep query",
         maxResults: 5,
@@ -341,7 +354,7 @@ describe("exa thick search adapter", () => {
       },
     });
 
-    const extras = deepBatch.extras as Record<string, unknown>;
+    const extras = required(deepBatch.extras);
     expect((extras["request_id"] as string).length).toBe(128);
     expect(extras["search_time_ms"]).toBe(123.4);
     const output = extras["output"] as Record<string, unknown>;
@@ -354,7 +367,7 @@ describe("exa thick search adapter", () => {
         citations: [{ url: "https://cite.example.com/1", title: "Cite 1" }],
       },
     ]);
-    const extraItems = extras["items"] as Array<Record<string, unknown>>;
+    const extraItems = extras["items"] as Record<string, unknown>[];
     expect(extraItems).toHaveLength(1);
     expect(extraItems[0]?.["url"]).toBe("https://example.com/deep");
     expect(extraItems[0]?.["author"]).toBe("Alice");
@@ -364,13 +377,12 @@ describe("exa thick search adapter", () => {
     expect((extraItems[0]?.["text"] as string).length).toBe(2000);
 
     // Text field is omitted from extras when options.text is not true
-    const noTextBatch = await provider.searchWithExtras!(
+    const noTextBatch = await searchWithExtras(
+      provider,
       { query: "default no text", maxResults: 5 },
       ctx,
     );
-    const noTextItem = ((noTextBatch.extras as Record<string, unknown>)["items"] as Array<
-      Record<string, unknown>
-    >)[0]!;
+    const noTextItem = required(((required(noTextBatch.extras))["items"] as Record<string, unknown>[])[0]);
     expect("text" in noTextItem).toBe(false);
 
     // Rejects deprecated livecrawl, subpages, unknown keys, and invalid dates
@@ -401,7 +413,8 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const emptyBatch = await createExaSearchProvider().searchWithExtras!(
+    const emptyBatch = await searchWithExtras(
+      createExaSearchProvider(),
       { query: "empty output", maxResults: 5 },
       makeContext(emptyFetch, { EXA_API_KEY: "k" }),
     );
@@ -412,11 +425,11 @@ describe("exa thick search adapter", () => {
         jsonResponse({
           output: {
             grounding: Array.from({ length: 12 }, (_, i) => ({
-              field: `f${i}`,
+              field: `f${String(i)}`,
               citations: [
                 null,
                 ...Array.from({ length: 7 }, (_, j) => ({
-                  url: `https://cite.example.com/${i}/${j}`,
+                  url: `https://cite.example.com/${String(i)}/${String(j)}`,
                 })),
               ],
             })),
@@ -425,14 +438,13 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const cappedBatch = await createExaSearchProvider().searchWithExtras!(
+    const cappedBatch = await searchWithExtras(
+      createExaSearchProvider(),
       { query: "capped output", maxResults: 5 },
       makeContext(cappedFetch, { EXA_API_KEY: "k" }),
     );
     const grounding = (
-      (cappedBatch.extras?.["output"] as Record<string, unknown>)["grounding"] as Array<
-        Record<string, unknown>
-      >
+      (cappedBatch.extras?.["output"] as Record<string, unknown>)["grounding"] as Record<string, unknown>[]
     );
     expect(grounding).toHaveLength(10);
     expect(grounding[0]?.["citations"] as unknown[]).toHaveLength(5);
@@ -471,15 +483,16 @@ describe("exa thick search adapter", () => {
       ),
     );
 
-    const batch = await createExaSearchProvider().searchWithExtras!(
+    const batch = await searchWithExtras(
+      createExaSearchProvider(),
       { query: "secret boundary", maxResults: 5, options: { summary: true, text: true } },
       makeContext(fetchMock, { EXA_API_KEY: secret }),
     );
-    const extras = batch.extras as Record<string, unknown>;
+    const extras = required(batch.extras);
     const output = extras["output"] as Record<string, unknown>;
-    const grounding = (output["grounding"] as Array<Record<string, unknown>>)[0]!;
-    const citation = (grounding["citations"] as Array<Record<string, unknown>>)[0]!;
-    const item = (extras["items"] as Array<Record<string, unknown>>)[0]!;
+    const grounding = required((output["grounding"] as Record<string, unknown>[])[0]);
+    const citation = required((grounding["citations"] as Record<string, unknown>[])[0]);
+    const item = required((extras["items"] as Record<string, unknown>[])[0]);
     const fields = [
       extras["request_id"],
       output["content"],
@@ -519,7 +532,8 @@ describe("tavily thick search adapter", () => {
 
     const provider = createTavilySearchProvider();
     expect(typeof provider.searchWithExtras).toBe("function");
-    const batch = await provider.searchWithExtras!(
+    const batch = await searchWithExtras(
+      provider,
       { query: "default tavily", maxResults: 4, freshness: "week" },
       makeContext(fetchMock, { TAVILY_API_KEY: "tv-secret" }),
     );
@@ -538,14 +552,14 @@ describe("tavily thick search adapter", () => {
         jsonResponse({
           answer: "A".repeat(2500),
           response_time: 1.75,
-          follow_up_questions: ["Q1", "   ", 42, ...Array.from({ length: 12 }, (_, i) => `Q${i + 2}`)],
+          follow_up_questions: ["Q1", "   ", 42, ...Array.from({ length: 12 }, (_, i) => `Q${String(i + 2)}`)],
           images: [
             "https://img.example.com/1.png",
             "javascript:alert(1)",
             { url: "https://img.example.com/2.png", description: "D".repeat(400) },
             { url: "data:image/png;base64,abc", description: "bad" },
             { url: "https://img.example.com/3.png" },
-            ...Array.from({ length: 12 }, (_, i) => `https://img.example.com/x${i}.png`),
+            ...Array.from({ length: 12 }, (_, i) => `https://img.example.com/x${String(i)}.png`),
           ],
           results: [
             {
@@ -568,7 +582,8 @@ describe("tavily thick search adapter", () => {
     );
 
     const provider = createTavilySearchProvider();
-    const batch = await provider.searchWithExtras!(
+    const batch = await searchWithExtras(
+      provider,
       {
         query: "tavily rich",
         maxResults: 5,
@@ -610,11 +625,11 @@ describe("tavily thick search adapter", () => {
     });
     expect("time_range" in body).toBe(false);
 
-    const extras = batch.extras as Record<string, unknown>;
+    const extras = required(batch.extras);
     expect((extras["answer"] as string).length).toBe(2000);
     expect(extras["response_time"]).toBe(1.75);
     expect((extras["follow_up_questions"] as string[]).length).toBe(10);
-    const images = extras["images"] as Array<string | Record<string, unknown>>;
+    const images = extras["images"] as (string | Record<string, unknown>)[];
     expect(images).toHaveLength(10);
     expect(images[0]).toBe("https://img.example.com/1.png");
     expect((images[1] as Record<string, unknown>)["url"]).toBe("https://img.example.com/2.png");
@@ -643,7 +658,8 @@ describe("tavily thick search adapter", () => {
         }),
       ),
     );
-    const sparseBatch = await provider.searchWithExtras!(
+    const sparseBatch = await searchWithExtras(
+      provider,
       { query: "sparse", maxResults: 2, freshness: "day", options: { end_date: "2026-12-20" } },
       makeContext(sparseFetch, { TAVILY_API_KEY: "tv-secret" }),
     );
@@ -681,7 +697,8 @@ describe("tavily thick search adapter", () => {
       ),
     );
 
-    const batch = await createTavilySearchProvider().searchWithExtras!(
+    const batch = await searchWithExtras(
+      createTavilySearchProvider(),
       {
         query: "secret tavily",
         maxResults: 5,
@@ -689,9 +706,9 @@ describe("tavily thick search adapter", () => {
       },
       makeContext(fetchMock, { TAVILY_API_KEY: secret }),
     );
-    const extras = batch.extras as Record<string, unknown>;
-    const image = (extras["images"] as Array<Record<string, unknown>>)[0]!;
-    const item = (extras["items"] as Array<Record<string, unknown>>)[0]!;
+    const extras = required(batch.extras);
+    const image = required((extras["images"] as Record<string, unknown>[])[0]);
+    const item = required((extras["items"] as Record<string, unknown>[])[0]);
     const fields = [
       extras["answer"],
       (extras["follow_up_questions"] as string[])[0],
@@ -734,7 +751,8 @@ describe("deepseek thick search adapter", () => {
     expect(typeof provider.searchWithExtras).toBe("function");
     const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: "ds-secret" });
 
-    const defaultBatch = await provider.searchWithExtras!(
+    const defaultBatch = await searchWithExtras(
+      provider,
       { query: "default ds", maxResults: 5 },
       ctx,
     );
@@ -752,7 +770,8 @@ describe("deepseek thick search adapter", () => {
       ],
     });
 
-    const contentBatch = await provider.searchWithExtras!(
+    const contentBatch = await searchWithExtras(
+      provider,
       {
         query: "rich ds",
         maxResults: 5,
@@ -807,11 +826,12 @@ describe("deepseek thick search adapter", () => {
       ),
     );
 
-    const batch = await createDeepseekSearchProvider().searchWithExtras!(
+    const batch = await searchWithExtras(
+      createDeepseekSearchProvider(),
       { query: "secret ds", maxResults: 5, options: { need_content: true } },
       makeContext(fetchMock, { DEEPSEEK_API_KEY: secret }),
     );
-    const item = (batch.extras?.["items"] as Array<Record<string, unknown>>)[0]!;
+    const item = required((batch.extras?.["items"] as Record<string, unknown>[])[0]);
     for (const field of [item["summary"], item["content"]]) {
       expect(typeof field).toBe("string");
       expect(field).not.toContain("ds-boun");
@@ -844,15 +864,15 @@ describe("deepseek thick search adapter", () => {
     );
 
     const client = await connectDefaultMcp({ DEEPSEEK_API_KEY: "ds-secret" }, fetchMock);
-    const res = parseToolJson<{
-      results: Array<{ title: string; url: string }>;
-      provider_extras?: Record<string, Record<string, unknown>>;
-    }>(
+    const res = parseToolJson(
       await client.callTool({
         name: "web_search",
         arguments: { query: "mcp spec", providers: ["deepseek"] },
       }),
-    );
+    ) as ParsedResult<{
+      results: { title: string; url: string }[];
+      provider_extras?: Record<string, Record<string, unknown>>;
+    }>;
 
     expect(res.isError).toBe(false);
     expect(res.payload.results).toHaveLength(1);
@@ -878,17 +898,17 @@ describe("deepseek thick search adapter", () => {
       ),
     );
     const emptyClient = await connectDefaultMcp({ DEEPSEEK_API_KEY: "ds-secret" }, onlyEmptyFetch);
-    const emptyRes = parseToolJson<{
-      results: unknown[];
-      used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
-      provider_extras?: Record<string, unknown>;
-    }>(
+    const emptyRes = parseToolJson(
       await emptyClient.callTool({
         name: "web_search",
         arguments: { query: "only empty", providers: ["deepseek"] },
       }),
-    );
+    ) as ParsedResult<{
+      results: unknown[];
+      used_providers: string[];
+      degraded: { provider: string; reason: string }[];
+      provider_extras?: Record<string, unknown>;
+    }>;
     expect(emptyRes.isError).toBe(true);
     expect(emptyRes.payload.results).toEqual([]);
     expect(emptyRes.payload.used_providers).toEqual([]);
@@ -925,10 +945,7 @@ describe("MCP end-to-end routing, redaction, and guardrails", () => {
       fetchMock,
     );
 
-    const res = parseToolJson<{
-      used_providers: string[];
-      provider_extras?: Record<string, Record<string, unknown>>;
-    }>(
+    const res = parseToolJson(
       await client.callTool({
         name: "web_search",
         arguments: {
@@ -936,7 +953,10 @@ describe("MCP end-to-end routing, redaction, and guardrails", () => {
           provider_options: { tavily: { include_answer: true } },
         },
       }),
-    );
+    ) as ParsedResult<{
+      used_providers: string[];
+      provider_extras?: Record<string, Record<string, unknown>>;
+    }>;
 
     expect(res.isError).toBe(false);
     expect(res.payload.used_providers).toEqual(["tavily"]);
@@ -975,10 +995,7 @@ describe("MCP end-to-end routing, redaction, and guardrails", () => {
       fetchMock,
     );
 
-    const res = parseToolJson<{
-      used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
-    }>(
+    const res = parseToolJson(
       await client.callTool({
         name: "web_search",
         arguments: {
@@ -988,7 +1005,10 @@ describe("MCP end-to-end routing, redaction, and guardrails", () => {
           provider_options: { deepseek: { need_content: true } },
         },
       }),
-    );
+    ) as ParsedResult<{
+      used_providers: string[];
+      degraded: { provider: string; reason: string }[];
+    }>;
 
     expect(res.isError).toBe(true);
     expect(res.payload.used_providers).toEqual([]);
