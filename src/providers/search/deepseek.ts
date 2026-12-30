@@ -108,7 +108,7 @@ async function executeDeepseekSearch(
   }
 
   const items: ProviderSearchItem[] = [];
-  const itemExtras: Array<Record<string, unknown>> = [];
+  const itemExtras: Record<string, unknown>[] = [];
   const includeContent = options?.need_content === true;
 
   for (const rawItem of payload["results"]) {

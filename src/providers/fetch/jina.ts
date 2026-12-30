@@ -37,7 +37,7 @@ function headerSafeString(minLen: number, maxLen: number) {
   return z
     .string()
     .refine((value) => !HEADER_UNSAFE_PATTERN.test(value), {
-      message: "Must not contain CR, LF, or NUL characters",
+      error: "Must not contain CR, LF, or NUL characters",
     })
     .trim()
     .min(minLen)

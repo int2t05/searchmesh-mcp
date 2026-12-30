@@ -11,7 +11,7 @@ export function assertHtmlParseLength(html: string): void {
   if (html.length > MAX_HTML_PARSE_CHARS) {
     throw new ProviderError(
       "invalid_response",
-      `HTML document exceeds maximum length of ${MAX_HTML_PARSE_CHARS} characters`,
+      `HTML document exceeds maximum length of ${String(MAX_HTML_PARSE_CHARS)} characters`,
     );
   }
 }
@@ -20,7 +20,7 @@ const MAX_ERROR_BODY_BYTES = 4096;
 const CONTENT_LENGTH_PATTERN = /^\d+$/;
 
 function exceedLimitError(maxBytes: number): ProviderError {
-  return new ProviderError("invalid_response", `Response body exceeds limit of ${maxBytes} bytes`);
+  return new ProviderError("invalid_response", `Response body exceeds limit of ${String(maxBytes)} bytes`);
 }
 
 export function createTimeoutSignal(
@@ -39,7 +39,7 @@ export function createTimeoutSignal(
 
   parentSignal.addEventListener("abort", forwardAbort, { once: true });
   const timer = setTimeout(() => {
-    controller.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError"));
+    controller.abort(new DOMException(`Request timed out after ${String(timeoutMs)}ms`, "TimeoutError"));
   }, Math.max(0, timeoutMs));
 
   return {
@@ -77,7 +77,7 @@ export async function readResponseBytesWithLimit(
   let totalBytes = 0;
 
   try {
-    while (true) {
+    for (;;) {
       const { done, value } = await reader.read();
       if (done) {
         break;
@@ -144,7 +144,7 @@ export async function assertHttpOk(
       : redactAndSummarizeErrorText(response.statusText, secrets);
   const reason: DegradationReason = response.status === 429 ? "rate_limited" : "http_error";
   const suffix = summary.length > 0 ? `: ${summary}` : "";
-  throw new ProviderError(reason, `${providerId} returned HTTP ${response.status}${suffix}`, response.status);
+  throw new ProviderError(reason, `${providerId} returned HTTP ${String(response.status)}${suffix}`, response.status);
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
