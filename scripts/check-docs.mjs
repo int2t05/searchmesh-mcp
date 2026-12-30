@@ -30,10 +30,16 @@ const TEST_OPTION_SKIP_KEYS = new Set(["skip", "todo"]);
 const TEST_CHAIN_WRAPPERS = new Set(["call", "apply", "bind", "only", "concurrent", "each"]);
 const NO_TEST_SKIP_HINT = "严禁静默跳过或聚焦单个测试";
 
+/** @param {string} filePath */
 function toPosix(filePath) {
   return filePath.split("\\").join("/");
 }
 
+/**
+ * @param {string} dir
+ * @param {(path:string)=>boolean} predicate
+ * @returns {string[]}
+ */
 function walkFiles(dir, predicate) {
   if (!existsSync(dir)) return [];
   const results = [];
@@ -50,6 +56,7 @@ function walkFiles(dir, predicate) {
   return results;
 }
 
+/** @param {string} line */
 function parseFenceOpen(line) {
   const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
   if (!match) return null;
@@ -62,6 +69,10 @@ function parseFenceOpen(line) {
   return { char, length: marker.length };
 }
 
+/**
+ * @param {string} line
+ * @param {NonNullable<ReturnType<typeof parseFenceOpen>>} fence
+ */
 function isFenceClose(line, fence) {
   const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
   if (!match) return false;
@@ -69,6 +80,7 @@ function isFenceClose(line, fence) {
   return marker[0] === fence.char && marker.length >= fence.length;
 }
 
+/** @param {string} content */
 function stripFencedCode(content) {
   const lines = content.split(/\r?\n/);
   const kept = [];
@@ -90,6 +102,7 @@ function stripFencedCode(content) {
   return kept.join("\n");
 }
 
+/** @param {string} content */
 function stripInlineCode(content) {
   let out = "";
   let i = 0;
@@ -135,6 +148,7 @@ function stripInlineCode(content) {
   return out;
 }
 
+/** @param {string} rawTarget */
 function isExternalOrAnchorLink(rawTarget) {
   return (
     rawTarget.startsWith("http://") ||
@@ -145,6 +159,10 @@ function isExternalOrAnchorLink(rawTarget) {
   );
 }
 
+/**
+ * @param {string} markdown
+ * @param {string} headingPrefix
+ */
 function extractSection(markdown, headingPrefix) {
   const lines = markdown.split(/\r?\n/);
   let activeFence = null;
@@ -192,6 +210,10 @@ function extractSection(markdown, headingPrefix) {
   return lines.slice(start + 1, end).join("\n");
 }
 
+/**
+ * @param {string} sectionMarkdown
+ * @param {RegExp} tokenPattern
+ */
 function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
   const tokens = new Set();
   const lines = stripFencedCode(sectionMarkdown).split(/\r?\n/);
@@ -229,6 +251,14 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
   return tokens;
 }
 
+/**
+ * @param {string} label
+ * @param {string} leftName
+ * @param {Set<string>} leftSet
+ * @param {string} rightName
+ * @param {Set<string>} rightSet
+ * @param {string[]} errors
+ */
 function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   for (const item of leftSet) {
     if (!rightSet.has(item)) {
@@ -242,6 +272,7 @@ function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   }
 }
 
+/** @param {ts.Node} node */
 function getMemberAccess(node) {
   const unwrapped = ts.skipOuterExpressions(node);
   if (ts.isPropertyAccessExpression(unwrapped)) {
@@ -254,6 +285,7 @@ function getMemberAccess(node) {
   return null;
 }
 
+/** @param {ts.Node} node */
 function unwrapEachCall(node) {
   const unwrapped = ts.skipOuterExpressions(node);
   let inner = null;
@@ -273,6 +305,7 @@ function unwrapEachCall(node) {
   return null;
 }
 
+/** @param {ts.Expression} callee */
 function isOptionTestCallee(callee) {
   const cur = ts.skipOuterExpressions(callee);
   if (ts.isIdentifier(cur) && TEST_OPTION_CALLEES.has(cur.text)) return true;
@@ -289,6 +322,7 @@ function isOptionTestCallee(callee) {
   return false;
 }
 
+/** @param {ts.PropertyName} name */
 function propNameText(name) {
   if (ts.isComputedPropertyName(name)) {
     return staticString(name.expression);
@@ -303,11 +337,16 @@ function propNameText(name) {
   return null;
 }
 
+/**
+ * @param {ts.SourceFile} source
+ * @param {ts.Node} node
+ */
 function lineOfNode(source, node) {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
 /** 校验 docs/ 下文档命名，拦截过程性文档（过程契约应放 GitHub Issues）。 */
+/** @type {typeof import("./check-docs.mjs").checkProcessDocPath} */
 export function checkProcessDocPath(relPath) {
   const norm = toPosix(relPath);
   if (!norm.startsWith("docs/")) return [];
@@ -319,6 +358,7 @@ export function checkProcessDocPath(relPath) {
 }
 
 /** 剥离 .call / .apply / .bind / .only / .concurrent / .each(...) 包装，提取内层 test/it/describe/suite/t 的 skip/todo/skipIf/runIf 及测试入口的 only。 */
+/** @param {ts.Expression} callee */
 function findTestSkipAccess(callee) {
   let cur = getMemberAccess(callee);
   let matched = null;
@@ -348,6 +388,13 @@ function findTestSkipAccess(callee) {
   return null;
 }
 
+/**
+ * @param {string[]} violations
+ * @param {ts.SourceFile} source
+ * @param {string} normFile
+ * @param {ts.Node} node
+ * @param {ReturnType<typeof findTestSkipAccess>} skipAccess
+ */
 function reportTestSkipAccess(violations, source, normFile, node, skipAccess) {
   if (skipAccess?.key === "only") {
     violations.push(
@@ -366,11 +413,14 @@ function reportTestSkipAccess(violations, source, normFile, node, skipAccess) {
  *   （含括号、可选链、静态下标/拼接/模板字面量及 .call/.apply/.bind/.only/.concurrent/.each() 链式调用）；
  * - 拦截 test/it/describe/suite 及其 .only 变体选项对象中的 skip / todo / only 属性。
  */
+/** @type {typeof import("./check-docs.mjs").checkNoTestSkips} */
 export function checkNoTestSkips(file, code) {
   const normFile = toPosix(file);
   const source = ts.createSourceFile(normFile, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  /** @type {string[]} */
   const violations = [];
 
+  /** @param {ts.Node} node */
   function visit(node) {
     if (ts.isTaggedTemplateExpression(node)) {
       // 覆盖 it.skip.each`...`(...) 等以标签模板作为修饰入口的写法，且避免与外层 CallExpression 重复计数。
@@ -414,6 +464,7 @@ export function checkNoTestSkips(file, code) {
 }
 
 /** 校验单个 Markdown 文件中的已退役标识与相对死链（跳过 fenced/inline code）。 */
+/** @type {typeof import("./check-docs.mjs").checkMarkdownContent} */
 export function checkMarkdownContent(relPath, content, baseDir, pathExists = existsSync) {
   const normRel = toPosix(relPath);
   const errors = [];
@@ -440,6 +491,7 @@ export function checkMarkdownContent(relPath, content, baseDir, pathExists = exi
   return errors;
 }
 
+/** @type {typeof import("./check-docs.mjs").extractConfigEnvVars} */
 export function extractConfigEnvVars(source) {
   const sourceFile = ts.createSourceFile(
     "src/core/config.ts",
@@ -451,6 +503,7 @@ export function extractConfigEnvVars(source) {
   const vars = new Set();
   const envNamePattern = /^[A-Z][A-Z0-9_]+$/;
 
+  /** @param {ts.Node} node */
   function visit(node) {
     if (
       ts.isCallExpression(node) &&
@@ -489,6 +542,7 @@ export function extractConfigEnvVars(source) {
   return vars;
 }
 
+/** @type {typeof import("./check-docs.mjs").extractRegisteredTools} */
 export function extractRegisteredTools(source) {
   const sourceFile = ts.createSourceFile(
     "src/server.ts",
@@ -499,6 +553,7 @@ export function extractRegisteredTools(source) {
   );
   const tools = new Set();
 
+  /** @param {ts.Node} node */
   function visit(node) {
     if (
       ts.isCallExpression(node) &&
@@ -518,6 +573,7 @@ export function extractRegisteredTools(source) {
   return tools;
 }
 
+/** @type {typeof import("./check-docs.mjs").extractMetaVersion} */
 export function extractMetaVersion(source) {
   const sourceFile = ts.createSourceFile(
     "src/core/meta.ts",
@@ -546,6 +602,7 @@ export function extractMetaVersion(source) {
   return version;
 }
 
+/** @type {typeof import("./check-docs.mjs").extractIndexedAdrs} */
 export function extractIndexedAdrs(readmeContent, adrDir = ADR_DIR) {
   const indexed = new Set();
   const resolvedAdrDir = path.resolve(adrDir);

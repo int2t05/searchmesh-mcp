@@ -30,6 +30,7 @@ const FORBIDDEN_PREFIXES = [
   "package/docs/",
 ];
 
+/** @param {string} rawEntry */
 function isAllowedTarEntry(rawEntry) {
   const entry = rawEntry.replace(/^\.\//, "");
   if (entry === "" || entry === "package" || entry === "package/") {
@@ -48,6 +49,10 @@ function isAllowedTarEntry(rawEntry) {
   return false;
 }
 
+/**
+ * @param {string} dir
+ * @returns {string[]}
+ */
 function walkJsFiles(dir) {
   const files = [];
   for (const entry of readdirSync(dir)) {
@@ -62,6 +67,7 @@ function walkJsFiles(dir) {
   return files;
 }
 
+/** @param {string} specifier */
 function toBarePackageName(specifier) {
   if (specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("/")) {
     return null;
@@ -77,6 +83,7 @@ function toBarePackageName(specifier) {
   return specifier.split("/")[0];
 }
 
+/** @param {ts.Node} node */
 function readStringLiteral(node) {
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
@@ -84,6 +91,10 @@ function readStringLiteral(node) {
   return null;
 }
 
+/**
+ * @param {string} relPath
+ * @param {string} source
+ */
 function collectModuleSpecifiers(relPath, source) {
   const sourceFile = ts.createSourceFile(
     relPath,
@@ -92,8 +103,10 @@ function collectModuleSpecifiers(relPath, source) {
     true,
     ts.ScriptKind.JS,
   );
+  /** @type {string[]} */
   const specifiers = [];
 
+  /** @param {ts.Node} node */
   function visit(node) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       specifiers.push(node.moduleSpecifier.text);
@@ -120,6 +133,7 @@ function collectModuleSpecifiers(relPath, source) {
   return specifiers;
 }
 
+/** @param {string} unpackedPackageDir */
 function assertRuntimeDependenciesDeclared(unpackedPackageDir) {
   const pkgJson = JSON.parse(readFileSync(path.join(unpackedPackageDir, "package.json"), "utf8"));
   const declaredDeps = new Set(Object.keys(pkgJson.dependencies ?? {}));
@@ -144,11 +158,13 @@ function assertRuntimeDependenciesDeclared(unpackedPackageDir) {
   return importedDeps.size;
 }
 
+/** @param {string} tmpDir */
 function runNpmPack(tmpDir) {
   // 优先通过当前 Node 调用 npm-cli.js，避免 Windows 下 execFileSync("npm") 触发 ENOENT 且无需 shell: true
   const npmExecPath = process.env.npm_execpath;
   const bundledCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
   const packArgs = ["pack", "--pack-destination", tmpDir];
+  /** @type {import("node:child_process").ExecFileSyncOptionsWithStringEncoding} */
   const execOpts = { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
 
   if (npmExecPath && /npm-cli\.c?js$/i.test(npmExecPath) && existsSync(npmExecPath)) {
@@ -221,7 +237,7 @@ async function main() {
     });
     let stderr = "";
     if (transport.stderr !== null) {
-      transport.stderr.setEncoding("utf8");
+      /** @type {import("node:stream").Readable} */ (transport.stderr).setEncoding("utf8");
       transport.stderr.on("data", (chunk) => {
         stderr += String(chunk);
       });
@@ -239,7 +255,8 @@ async function main() {
 
     const statusResult = await client.callTool({ name: "providers_status", arguments: {} });
     assert.ok(!statusResult.isError, "packed providers_status returned isError");
-    const payload = JSON.parse(statusResult.content[0].text);
+    /** @type {{providers: {kind: string}[]}} */
+    const payload = JSON.parse(/** @type {{text: string}[]} */ (statusResult.content)[0].text);
     assert.equal(payload.providers.length, 10, "expected 10 providers from packed server");
     assert.equal(payload.providers.filter((p) => p.kind === "search").length, 6);
     assert.equal(payload.providers.filter((p) => p.kind === "fetch").length, 4);

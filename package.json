@@ -34,7 +34,7 @@
     "check:boundaries": "node scripts/check-boundaries.mjs --self-test",
     "check:audit": "npm audit --audit-level=high",
     "lint": "eslint . --max-warnings 0",
-    "typecheck": "tsc -p tsconfig.eslint.json --noEmit",
+    "typecheck": "tsc -p tsconfig.eslint.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "build": "tsc && node -e \"import('node:fs').then(fs => fs.chmodSync('dist/index.js', 0o755))\"",

@@ -35,10 +35,19 @@ const TAG_PR_TITLE = "pr_title";
 const TAG_PR_BODY = "pr_body";
 const TAG_PR_DIFF = "pr_diff";
 
+/**
+ * @param {unknown} value
+ * @returns {value is Record<string,unknown>}
+ */
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * @param {string|undefined} raw
+ * @param {number} fallback
+ * @param {string} envName
+ */
 function parsePositiveInt(raw, fallback, envName) {
   if (raw === undefined || raw.trim() === "") return fallback;
   const trimmed = raw.trim();
@@ -52,6 +61,7 @@ function parsePositiveInt(raw, fallback, envName) {
   return value;
 }
 
+/** @param {string} rawPath */
 function isExcludedDiffPath(rawPath) {
   const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "");
   if (EXCLUDED_EXACT_PATHS.includes(normalized)) return true;
@@ -60,10 +70,12 @@ function isExcludedDiffPath(rawPath) {
   return EXCLUDED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
+/** @param {string} innerPath */
 function unescapeGitQuotedPath(innerPath) {
   return innerPath.replace(/\\(["\\])/g, "$1");
 }
 
+/** @param {string} section */
 function extractDiffPaths(section) {
   const firstLine = section.split(/\r?\n/, 1)[0] ?? "";
   // 按引号组合优先匹配，避免带引号路径内包含 " b/" 时被提前切分
@@ -91,6 +103,7 @@ function extractDiffPaths(section) {
   return fallback;
 }
 
+/** @param {string} text */
 function escapeBoundaryTags(text) {
   const pattern = new RegExp(
     `<(/?)(${TAG_PR_TITLE}|${TAG_PR_BODY}|${TAG_PR_DIFF})(?=[\\s>/]|$)`,
@@ -99,11 +112,13 @@ function escapeBoundaryTags(text) {
   return String(text ?? "").replace(pattern, "&lt;$1$2");
 }
 
+/** @param {unknown} value */
 function escapeTableCell(value) {
   return String(value).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
 /** 脱敏错误信息中的密钥原文、URL 编码形式与 Bearer 令牌。 */
+/** @type {typeof import("./ci-llm-review.mjs").redactSecrets} */
 export function redactSecrets(text, apiKey) {
   let output = String(text ?? "");
   const normalizedKey = typeof apiKey === "string" ? apiKey.trim() : "";
@@ -118,12 +133,17 @@ export function redactSecrets(text, apiKey) {
 }
 
 /** 转义 GitHub Actions 工作流注解控制字符，防止 %0A 或孤立回车注入换行。 */
+/** @type {typeof import("./ci-llm-review.mjs").toAnnotationLine} */
 export function toAnnotationLine(message) {
   return String(message)
     .replace(/%/g, "%25")
     .replace(/\r\n|\r|\n/g, " ");
 }
 
+/**
+ * @param {unknown} item
+ * @param {string} label
+ */
 function normalizeFinding(item, label) {
   if (!isPlainObject(item)) {
     throw new Error(`模型输出非法：${label} 条目必须为对象`);
@@ -134,6 +154,7 @@ function normalizeFinding(item, label) {
   if (typeof item.reason !== "string" || item.reason.trim().length === 0) {
     throw new Error(`模型输出非法：${label}.reason 必须为非空字符串`);
   }
+  /** @type {import("./ci-llm-review.mjs").ReviewFinding} */
   const finding = {
     file: item.file.trim(),
     reason: item.reason.trim(),
@@ -153,6 +174,7 @@ function normalizeFinding(item, label) {
   return finding;
 }
 
+/** @param {string} content */
 function unwrapJsonContent(content) {
   const trimmed = content.trim();
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i.exec(trimmed);
@@ -160,6 +182,7 @@ function unwrapJsonContent(content) {
 }
 
 /** 校验并规范化 LLM Base URL：仅允许 https 或本机回环 http，去除末尾斜杠。 */
+/** @type {typeof import("./ci-llm-review.mjs").validateBaseUrl} */
 export function validateBaseUrl(rawUrl) {
   if (typeof rawUrl !== "string" || rawUrl.trim().length === 0) {
     throw new Error("环境变量 LLM_REVIEW_BASE_URL 缺失或为空");
@@ -192,6 +215,7 @@ export function validateBaseUrl(rawUrl) {
 }
 
 /** 校验必需与可选的 LLM 审查环境变量。 */
+/** @type {typeof import("./ci-llm-review.mjs").validateEnvConfig} */
 export function validateEnvConfig(env) {
   const apiKey = env.LLM_REVIEW_API_KEY?.trim() ?? "";
   if (!apiKey) {
@@ -226,6 +250,7 @@ export function validateEnvConfig(env) {
 }
 
 /** 按仓库排除清单过滤 unified diff 文本。 */
+/** @type {typeof import("./ci-llm-review.mjs").filterDiffFiles} */
 export function filterDiffFiles(diffText) {
   if (!diffText || diffText.trim().length === 0) return "";
   if (!/^diff --git /m.test(diffText)) return diffText;
@@ -241,6 +266,7 @@ export function filterDiffFiles(diffText) {
 }
 
 /** 读取 base...head 的局部 diff 并应用排除规则。 */
+/** @type {typeof import("./ci-llm-review.mjs").buildDiff} */
 export function buildDiff(baseSha, headSha) {
   const base = baseSha?.trim() ?? "";
   const head = headSha?.trim() ?? "";
@@ -267,6 +293,7 @@ export function buildDiff(baseSha, headSha) {
 }
 
 /** 构造防提示词注入的审查消息体，嵌入完整 CODING_STANDARDS.md。 */
+/** @type {typeof import("./ci-llm-review.mjs").buildReviewMessages} */
 export function buildReviewMessages({ standards, title, body, diff, headSha }) {
   const safeTitle = escapeBoundaryTags(title);
   const safeBody = escapeBoundaryTags(body);
@@ -310,6 +337,7 @@ export function buildReviewMessages({ standards, title, body, diff, headSha }) {
 }
 
 /** 解析并严格校验 OpenAI 兼容 /chat/completions 响应。 */
+/** @type {typeof import("./ci-llm-review.mjs").parseReviewResponse} */
 export function parseReviewResponse(payload) {
   if (!isPlainObject(payload) || !Array.isArray(payload.choices) || payload.choices.length === 0) {
     throw new Error("模型响应非法：缺少 choices");
@@ -370,6 +398,12 @@ export function parseReviewResponse(payload) {
   };
 }
 
+/**
+ * @template T
+ * @param {number} timeoutMs
+ * @param {(signal:AbortSignal)=>Promise<T>} fn
+ * @returns {Promise<T>}
+ */
 async function withTimeout(timeoutMs, fn) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -381,6 +415,7 @@ async function withTimeout(timeoutMs, fn) {
 }
 
 /** 调用 OpenAI 兼容 /chat/completions 接口并解析审查结果。 */
+/** @type {typeof import("./ci-llm-review.mjs").callLlmReview} */
 export async function callLlmReview({
   apiKey,
   baseUrl,
@@ -441,6 +476,7 @@ export async function callLlmReview({
 }
 
 /** 渲染带固定 marker 的 PR Markdown 审查评论。 */
+/** @type {typeof import("./ci-llm-review.mjs").formatReviewComment} */
 export function formatReviewComment({ result, headSha }) {
   const verdict = result.pass ? "PASS（通过）" : "FAIL（未通过）";
   const lines = [
@@ -483,6 +519,7 @@ export function formatReviewComment({ result, headSha }) {
 }
 
 /** 查找已有带 marker 的 bot 评论并 PATCH 更新，否则 POST 新建。 */
+/** @type {typeof import("./ci-llm-review.mjs").upsertPrComment} */
 export async function upsertPrComment({
   repository,
   prNumber,
@@ -567,6 +604,7 @@ export async function upsertPrComment({
   return "created";
 }
 
+/** @param {Parameters<typeof import("./ci-llm-review.mjs").runReview>[0] & {config:import("./ci-llm-review.mjs").ReviewEnvConfig}} opts */
 async function runReviewWithConfig({ config, env, standards, diff, headSha, fetchImpl = fetch }) {
   const filteredDiff = filterDiffFiles(diff);
   if (filteredDiff.trim().length === 0) {
@@ -602,6 +640,7 @@ async function runReviewWithConfig({ config, env, standards, diff, headSha, fetc
 }
 
 /** 执行完整审查流程：校验配置、过滤 diff、超限拒审、空 diff 跳过并调用模型。 */
+/** @type {typeof import("./ci-llm-review.mjs").runReview} */
 export async function runReview({ env, standards, diff, headSha, fetchImpl = fetch }) {
   const config = validateEnvConfig(env);
   return runReviewWithConfig({ config, env, standards, diff, headSha, fetchImpl });

@@ -142,6 +142,7 @@ const GUARDED_REEXPORTS = new Map([
   ["src/providers/index.ts", { source: "src/core/registry.ts", name: "ProviderRegistry" }],
 ]);
 
+/** @param {string} path */
 function domain(path) {
   if (levels.has(path)) return "foundation";
   if (/^src\/(index|server)\.ts$/.test(path)) return "shell";
@@ -151,6 +152,10 @@ function domain(path) {
   return "unknown";
 }
 
+/**
+ * @param {ts.Node} node
+ * @param {string} expectedName
+ */
 function isOnlyNamedImport(node, expectedName) {
   if (!ts.isImportDeclaration(node)) return false;
   const clause = node.importClause;
@@ -160,6 +165,11 @@ function isOnlyNamedImport(node, expectedName) {
     (bindings.elements[0].propertyName ?? bindings.elements[0].name).text === expectedName;
 }
 
+/**
+ * @param {string} from
+ * @param {string} to
+ * @param {ts.Node} node
+ */
 function adapterEdge(from, to, node) {
   if (domain(to) === "foundation") return to !== "src/core/config.ts";
   if (from === "src/providers/fetch/readability.ts" && to === "src/core/ssrf.ts") {
@@ -177,14 +187,22 @@ function adapterEdge(from, to, node) {
     posix.basename(to) === (dir.endsWith("/search") ? "shared.ts" : "text.ts");
 }
 
+/**
+ * @param {string} from
+ * @param {string} to
+ * @param {ts.Node} node
+ */
 function forbiddenEdge(from, to, node) {
   const source = domain(from);
   const target = domain(to);
   if (target === "unknown") return target;
   if (target === "shell" && source !== "shell") return target;
   switch (source) {
-    case "foundation":
-      return !(levels.get(to) < levels.get(from)) && source;
+    case "foundation": {
+      const toLevel = levels.get(to);
+      const fromLevel = levels.get(from);
+      return (toLevel === undefined || fromLevel === undefined || !(toLevel < fromLevel)) && source;
+    }
     case "network":
       return target !== "foundation" && !(from === "src/core/ssrf.ts" && to === "src/core/proxy.ts") && source;
     case "orchestration":
@@ -194,9 +212,15 @@ function forbiddenEdge(from, to, node) {
   }
 }
 
+/**
+ * @param {Map<string, Set<string>>} graph
+ * @param {string[]} errors
+ */
 function checkCycles(graph, errors) {
   const visited = new Set();
+  /** @type {string[]} */
   const stack = [];
+  /** @param {string} path */
   function visit(path) {
     const start = stack.indexOf(path);
     if (start >= 0) errors.push("[cycle] " + [...stack.slice(start), path].join(" -> "));
@@ -209,6 +233,10 @@ function checkCycles(graph, errors) {
   for (const path of graph.keys()) visit(path);
 }
 
+/**
+ * @param {string} from
+ * @param {ts.Node | undefined} spec
+ */
 function resolveLocalImport(from, spec) {
   if (!spec || !ts.isStringLiteralLike(spec)) return undefined;
   const name = spec.text.replaceAll("\\", "/").split(/[?#]/)[0];
@@ -218,6 +246,11 @@ function resolveLocalImport(from, spec) {
   return to.replace(/\.js$/, ".ts");
 }
 
+/**
+ * @param {ts.SourceFile} ast
+ * @param {string} from
+ * @param {{source:string, name:string}} guarded
+ */
 function collectGuardedLocals(ast, from, guarded) {
   const locals = new Set();
   for (const stmt of ast.statements) {
@@ -250,6 +283,11 @@ function collectGuardedLocals(ast, from, guarded) {
   return locals;
 }
 
+/**
+ * @param {ts.Expression} expr
+ * @param {Set<string>} locals
+ * @returns {boolean}
+ */
 function exprContainsGuardedLocal(expr, locals) {
   const unwrapped = ts.skipOuterExpressions(expr);
   if (ts.isIdentifier(unwrapped)) return locals.has(unwrapped.text);
@@ -266,6 +304,10 @@ function exprContainsGuardedLocal(expr, locals) {
   return false;
 }
 
+/**
+ * @param {ts.Node} node
+ * @returns {string}
+ */
 function access(node) {
   node = ts.skipOuterExpressions(node);
   if (ts.isIdentifier(node)) return node.text;
@@ -277,6 +319,7 @@ function access(node) {
   return "";
 }
 
+/** @param {string} rawKey */
 function stripGlobalPrefixes(rawKey) {
   let key = rawKey;
   let stripped = false;
@@ -295,6 +338,7 @@ function stripGlobalPrefixes(rawKey) {
   return { key, stripped };
 }
 
+/** @param {ts.Node} node */
 function readPropName(node) {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
   if (ts.isComputedPropertyName(node)) {
@@ -303,8 +347,10 @@ function readPropName(node) {
   return undefined;
 }
 
+/** @param {string} path */
 const normalize = path => posix.normalize(path.replaceAll("\\", "/"));
 
+/** @param {{path:string, content:string}[]} files */
 export function checkBoundaries(files) {
   const errors = [];
   const graph = new Map();
@@ -320,11 +366,19 @@ export function checkBoundaries(files) {
     // 先于单遍 DFS 预收集导入别名，避免 ESM import 提升导致的“先导出后导入”绕过。
     const guardedLocals = guarded ? collectGuardedLocals(ast, from, guarded) : undefined;
 
+    /**
+     * @param {string} rule
+     * @param {ts.Node} node
+     */
     function report(rule, node, detail = "") {
       const { line } = ast.getLineAndCharacterOfPosition(node.getStart());
       errors.push("[" + rule + "] " + from + ":" + (line + 1) + detail);
     }
 
+    /**
+     * @param {ts.Node} node
+     * @param {ts.Node | undefined} spec
+     */
     function dependency(node, spec) {
       if (!spec || !ts.isStringLiteralLike(spec)) return report("dynamic", node);
       const name = spec.text.replaceAll("\\", "/").split(/[?#]/)[0];
@@ -347,6 +401,10 @@ export function checkBoundaries(files) {
       if (/^src\/core\/(config|proxy|ssrf|mesh)\.ts$/.test(to)) parts.add(to);
     }
 
+    /**
+     * @param {string} rawKey
+     * @param {ts.Node} node
+     */
     function checkAccess(rawKey, node) {
       if (!rawKey) return;
       const { key, stripped } = stripGlobalPrefixes(rawKey);
@@ -356,6 +414,10 @@ export function checkBoundaries(files) {
       if (source === "adapter" && stripped && key === "fetch") report("fetch", node);
     }
 
+    /**
+     * @param {ts.ObjectBindingPattern} pattern
+     * @param {string} baseKey
+     */
     function checkObjectBinding(pattern, baseKey) {
       if (!baseKey) return;
       for (const binding of pattern.elements) {
@@ -368,6 +430,10 @@ export function checkBoundaries(files) {
       }
     }
 
+    /**
+     * @param {ts.ObjectLiteralExpression} objLiteral
+     * @param {string} baseKey
+     */
     function checkObjectAssignment(objLiteral, baseKey) {
       if (!baseKey) return;
       for (const propNode of objLiteral.properties) {
@@ -385,6 +451,7 @@ export function checkBoundaries(files) {
       }
     }
 
+    /** @param {ts.Node} node */
     function visit(node, typeOnly = false) {
       // 类型内仍需追踪 import，但不检查运行时访问。
       typeOnly ||= ts.isTypeNode(node) || ts.isInterfaceDeclaration(node);

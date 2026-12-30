@@ -1,6 +1,10 @@
 // 静态 AST 表达式求值工具：供 check-docs.mjs 与 check-boundaries.mjs 复用，防括号/类型断言/拼接/模板字面量绕过。
 import ts from "typescript";
 
+/**
+ * @param {ts.Expression} expr
+ * @returns {string|number|boolean|null|undefined}
+ */
 function staticValue(expr) {
   const unwrapped = ts.skipOuterExpressions(expr);
   if (ts.isNumericLiteral(unwrapped)) return Number(unwrapped.text);
@@ -16,7 +20,10 @@ function staticValue(expr) {
   ) {
     const left = staticValue(unwrapped.left);
     const right = staticValue(unwrapped.right);
-    return left === undefined || right === undefined ? undefined : left + right;
+    if (left === undefined || right === undefined) return undefined;
+    return typeof left === "string" || typeof right === "string"
+      ? `${String(left)}${String(right)}`
+      : Number(left) + Number(right);
   }
   if (ts.isTemplateExpression(unwrapped)) {
     let text = unwrapped.head.text;
@@ -30,6 +37,7 @@ function staticValue(expr) {
   return undefined;
 }
 
+/** @param {ts.Expression} expr */
 export function staticString(expr) {
   const value = staticValue(expr);
   return typeof value === "string" ? value : null;
