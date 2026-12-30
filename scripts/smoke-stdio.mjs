@@ -61,6 +61,10 @@ const OFFLINE_PROXY_ENV = {
   NO_PROXY: "127.0.0.1,localhost",
 };
 
+/**
+ * @param {Record<string, string>} [overrides]
+ * @param {{isolateOutbound?: boolean}} [options]
+ */
 function createCleanEnv(overrides = {}, { isolateOutbound = true } = {}) {
   return {
     ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
@@ -69,6 +73,7 @@ function createCleanEnv(overrides = {}, { isolateOutbound = true } = {}) {
   };
 }
 
+/** @param {Awaited<ReturnType<Client["callTool"]>>} result */
 function parseToolPayload(result) {
   assert.ok(Array.isArray(result.content) && result.content.length > 0, "tool returned empty content");
   const first = result.content[0];
@@ -76,6 +81,12 @@ function parseToolPayload(result) {
   return JSON.parse(first.text);
 }
 
+/**
+ * @param {string} entryPath
+ * @param {Record<string,string>} envOverrides
+ * @param {(client:Client)=>Promise<void>} fn
+ * @param {{isolateOutbound?:boolean}} [options]
+ */
 async function withStdioClient(entryPath, envOverrides, fn, options = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -86,7 +97,7 @@ async function withStdioClient(entryPath, envOverrides, fn, options = {}) {
   let stderr = "";
   const stderrStream = transport.stderr;
   if (stderrStream !== null) {
-    stderrStream.setEncoding("utf8");
+    /** @type {import("node:stream").Readable} */ (stderrStream).setEncoding("utf8");
     stderrStream.on("data", (chunk) => {
       stderr += String(chunk);
     });
@@ -103,6 +114,7 @@ async function withStdioClient(entryPath, envOverrides, fn, options = {}) {
   assert.equal(stderr.trim(), "", `expected empty stderr, got: ${stderr}`);
 }
 
+/** @param {{providers:{kind:string}[]}} payload */
 function assertProvidersShape(payload) {
   assert.ok(Array.isArray(payload.providers), "providers must be an array");
   assert.equal(payload.providers.length, 10, `expected 10 providers, got ${payload.providers.length}`);
@@ -112,6 +124,9 @@ function assertProvidersShape(payload) {
   assert.equal(fetchCount, 4, `expected 4 fetch providers, got ${fetchCount}`);
 }
 
+/** @param {https.ServerOptions} [tls]
+ * @returns {Promise<{baseUrl:string, port:number, getArticleHits:()=>number, resetArticleHits:()=>void, close:()=>Promise<void>}>}
+ */
 function startLocalSmokeServer(tls) {
   let articleHits = 0;
   let serverPort = 0;
@@ -347,6 +362,7 @@ async function runEofExitSmoke() {
   assert.equal(result.stderr, "", `expected empty stderr on EOF, got: ${result.stderr}`);
 }
 
+/** @param {string} rawTarget */
 function parseConnectTarget(rawTarget) {
   if (!rawTarget) return null;
   if (rawTarget.startsWith("[")) {
@@ -363,6 +379,11 @@ function parseConnectTarget(rawTarget) {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
 }
 
+/**
+ * @param {string} host
+ * @param {number} port
+ * @param {number} localPort
+ */
 function isAllowedProxyTarget(host, port, localPort) {
   const normalizedHost = host.toLowerCase();
   return (
@@ -372,7 +393,13 @@ function isAllowedProxyTarget(host, port, localPort) {
 }
 
 // 纯离线正向代理：同时支持 HTTP 绝对 URL 转发与 CONNECT 隧道，仅放行本地 smokeServer 映射目标
+/**
+ * @param {number} localPort
+ * @param {number} httpsPort
+ * @returns {Promise<{proxyUrl:string, getTargets:()=>string[], resetTargets:()=>void, close:()=>Promise<void>}>}
+ */
 function startLocalProxyServer(localPort, httpsPort) {
+  /** @type {string[]} */
   const targets = [];
   const activeSockets = new Set();
 
@@ -516,6 +543,10 @@ function runLinkedomCjsSmoke() {
 }
 
 // 仅编码此测试证书需要的 DER 长度和标签，私钥始终留在内存。
+/**
+ * @param {number} tag
+ * @param {...Buffer} parts
+ */
 function der(tag, ...parts) {
   const body = Buffer.concat(parts);
   const n = body.length;
@@ -525,12 +556,15 @@ function der(tag, ...parts) {
 
 function createSmokeTls() {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  /** @param {...Buffer} parts */
   const sequence = (...parts) => der(0x30, ...parts);
+  /** @param {string} hex */
   const oid = (hex) => der(0x06, Buffer.from(hex, "hex"));
   const algorithm = sequence(oid("2a8648ce3d040302")); // ecdsa-with-SHA256
   const host = Buffer.from(PUBLIC_SMOKE_HOST);
   const name = sequence(der(0x31, sequence(oid("550403"), der(0x0c, host))));
   const san = sequence(oid("551d11"), der(0x04, sequence(der(0x82, host))));
+  /** @param {number} time */
   const utc = (time) => der(0x17, Buffer.from(new Date(time).toISOString().replace(/\D/g, "").slice(2, 14) + "Z"));
   const now = Date.now();
   const tbs = sequence(
@@ -547,10 +581,11 @@ function createSmokeTls() {
   const lines = sequence(tbs, algorithm, signature).toString("base64").match(/.{1,64}/g);
   return {
     key: privateKey.export({ type: "pkcs8", format: "pem" }),
-    cert: `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`,
+    cert: `-----BEGIN CERTIFICATE-----\n${/** @type {RegExpMatchArray} */ (lines).join("\n")}\n-----END CERTIFICATE-----\n`,
   };
 }
 
+/** @param {Awaited<ReturnType<typeof startLocalSmokeServer>>} localServer */
 async function runProxyStdioSmoke(localServer) {
   const tls = createSmokeTls();
   const dir = mkdtempSync(path.join(os.tmpdir(), "searchmesh-tls-"));
@@ -568,6 +603,11 @@ async function runProxyStdioSmoke(localServer) {
   }
 }
 
+/**
+ * @param {Awaited<ReturnType<typeof startLocalSmokeServer>>} localServer
+ * @param {Awaited<ReturnType<typeof startLocalSmokeServer>>} secureServer
+ * @param {string} certPath
+ */
 async function runProxyCases(localServer, secureServer, certPath) {
   const httpsPort = secureServer.port;
   const proxyServer = await startLocalProxyServer(localServer.port, httpsPort);
@@ -677,10 +717,10 @@ async function runProxyCases(localServer, secureServer, certPath) {
     );
 
     // 4. 无论是否配置 NO_PROXY: 127.0.0.0/8，web_fetch 访问回环与云元数据地址都必须在本地 SSRF 入口拦截且零代理命中
-    for (const envOverrides of [
+    for (const envOverrides of /** @type {Record<string, string>[]} */ ([
       { HTTP_PROXY: proxyServer.proxyUrl },
       { HTTP_PROXY: proxyServer.proxyUrl, NO_PROXY: "127.0.0.0/8" },
-    ]) {
+    ])) {
       proxyServer.resetTargets();
       localServer.resetArticleHits();
       secureServer.resetArticleHits();
@@ -726,6 +766,7 @@ async function runProxyCases(localServer, secureServer, certPath) {
   }
 }
 
+/** @param {Awaited<ReturnType<typeof startLocalSmokeServer>>} localServer */
 async function runLocalHttpSmoke(localServer) {
   const { baseUrl } = localServer;
 
@@ -779,6 +820,7 @@ async function runLocalHttpSmoke(localServer) {
   const { assertHttpOk } = await import("../dist/core/http.js");
   const { createSearchMesh } = await import("../dist/server.js");
 
+  /** @param {string} hostname */
   const lookup = async (hostname) => {
     if (hostname === PRIVATE_SMOKE_HOST) {
       return [{ address: "10.0.0.8", family: 4 }];
@@ -787,6 +829,7 @@ async function runLocalHttpSmoke(localServer) {
   };
 
   // 将验证域名重定向至本地 127.0.0.1 服务，其余任何外部域名一律阻断确保纯离线
+  /** @type {typeof fetch} */
   const localOnlyFetch = (input, init) => {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const target = new URL(raw);
@@ -898,7 +941,7 @@ async function runLocalHttpSmoke(localServer) {
       assert.equal(out.degraded[0]?.provider, "readability", route);
       if (route === "gzip-bomb") {
         assert.equal(out.degraded[0].reason, "invalid_response");
-        assert.match(out.degraded[0].detail, /exceeds limit of 4096 bytes/);
+        assert.match(/** @type {string} */ (out.degraded[0].detail), /exceeds limit of 4096 bytes/);
       } else {
         assert.equal(out.degraded[0].reason, "network_error", route);
         assert.equal(out.degraded[0].detail, "terminated", route);
