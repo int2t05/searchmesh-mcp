@@ -58,7 +58,6 @@ function ipv4InPrivateOrSpecialRange(a: number, b: number, c: number, d: number)
     [ipv4ToUint32(172, 16, 0, 0), 12],
     [ipv4ToUint32(192, 0, 0, 0), 24],
     [ipv4ToUint32(192, 0, 2, 0), 24],
-    [ipv4ToUint32(192, 88, 99, 0), 24],
     [ipv4ToUint32(192, 168, 0, 0), 16],
     [ipv4ToUint32(198, 18, 0, 0), 15],
     [ipv4ToUint32(198, 51, 100, 0), 24],
