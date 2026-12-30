@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,13 +9,21 @@ const INDEX_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const originalArgv = [...process.argv];
 const originalExitCode = process.exitCode;
 const originalExaApiKey = process.env["EXA_API_KEY"];
-const tempDirs: string[] = [];
+const tempLinks: string[] = [];
 
 function createIndexSymlink(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "searchmesh-cli-test-"));
-  tempDirs.push(dir);
-  const linkPath = path.join(dir, "searchmesh-mcp");
-  symlinkSync(INDEX_PATH, linkPath);
+  const link = path.join(dir, "searchmesh-mcp");
+  tempLinks.push(link);
+  let linkPath = link;
+  if (process.platform === "win32") {
+    symlinkSync(path.dirname(INDEX_PATH), link, "junction");
+    linkPath = path.join(link, path.basename(INDEX_PATH));
+  } else {
+    symlinkSync(INDEX_PATH, linkPath);
+  }
+  expect(path.resolve(linkPath)).not.toBe(path.resolve(INDEX_PATH));
+  expect(realpathSync(linkPath)).toBe(realpathSync(INDEX_PATH));
   return linkPath;
 }
 
@@ -35,10 +43,11 @@ afterEach(() => {
   vi.doUnmock("../src/server.js");
   vi.resetModules();
   restoreEnv();
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) {
-      rmSync(dir, { recursive: true, force: true });
+  while (tempLinks.length > 0) {
+    const link = tempLinks.pop();
+    if (link !== undefined) {
+      if (existsSync(link)) unlinkSync(link);
+      rmdirSync(path.dirname(link));
     }
   }
 });

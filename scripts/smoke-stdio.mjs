@@ -267,21 +267,28 @@ async function runDirectStdioSmoke() {
 }
 
 async function runSymlinkStdioSmoke() {
+  const { realpathSync } = await import("node:fs");
   const tmpDir = mkdtempSync(path.join(os.tmpdir(), "searchmesh-symlink-"));
   const symlinkPath = path.join(tmpDir, "searchmesh-bin");
+  let linked = false;
   try {
-    symlinkSync(DIST_ENTRY, symlinkPath);
-    await withStdioClient(symlinkPath, {}, async (client) => {
+    let aliasPath = symlinkPath;
+    if (process.platform === "win32") {
+      symlinkSync(path.dirname(DIST_ENTRY), symlinkPath, "junction");
+      aliasPath = path.join(symlinkPath, path.basename(DIST_ENTRY));
+    } else {
+      symlinkSync(DIST_ENTRY, symlinkPath);
+    }
+    linked = true;
+    assert.notEqual(aliasPath, DIST_ENTRY);
+    assert.equal(realpathSync(aliasPath), realpathSync(DIST_ENTRY));
+    await withStdioClient(aliasPath, {}, async (client) => {
       const statusResult = await client.callTool({ name: "providers_status", arguments: {} });
       assert.ok(!statusResult.isError, "symlink providers_status should not return isError");
       assertProvidersShape(parseToolPayload(statusResult));
     });
   } finally {
-    try {
-      unlinkSync(symlinkPath);
-    } catch {
-      // 软链可能尚未创建成功
-    }
+    if (linked) unlinkSync(symlinkPath);
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
