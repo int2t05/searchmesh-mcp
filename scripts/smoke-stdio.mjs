@@ -1,14 +1,17 @@
 // 构建后真实 stdio 子进程、软链入口与本地 HTTP 集成冒烟（纯离线、零外网、零真实 API Key）
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { URL } from "node:url";
+import { gzipSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -109,12 +112,13 @@ function assertProvidersShape(payload) {
   assert.equal(fetchCount, 4, `expected 4 fetch providers, got ${fetchCount}`);
 }
 
-function startLocalSmokeServer() {
+function startLocalSmokeServer(tls) {
   let articleHits = 0;
   let serverPort = 0;
 
-  const server = http.createServer((req, res) => {
-    const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${serverPort}`);
+  const server = tls ? https.createServer(tls) : http.createServer();
+  server.on("request", (req, res) => {
+    const reqUrl = new URL(req.url ?? "/", `${tls ? "https" : "http"}://127.0.0.1:${serverPort}`);
 
     if (reqUrl.pathname === "/search") {
       const query = reqUrl.searchParams.get("q") ?? "";
@@ -122,6 +126,11 @@ function startLocalSmokeServer() {
         const echoed = reqUrl.searchParams.get("token") ?? FAKE_SECRET;
         res.writeHead(500, { "content-type": "text/plain" });
         res.end(`upstream search failed: api_key=${echoed} Authorization: Bearer ${echoed}`);
+        return;
+      }
+      if (query === "malformed-json-smoke") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(`{"token":"${FAKE_SECRET}","results":[`);
         return;
       }
       if (query === "empty-smoke") {
@@ -156,6 +165,23 @@ function startLocalSmokeServer() {
       }, 2000);
       req.on("close", () => clearTimeout(timer));
       res.on("close", () => clearTimeout(timer));
+      return;
+    }
+
+    if (reqUrl.pathname === "/bad-gzip" || reqUrl.pathname === "/bad-br") {
+      const encoding = reqUrl.pathname === "/bad-br" ? "br" : "gzip";
+      res.writeHead(200, { "content-type": "text/plain", "content-encoding": encoding });
+      res.end(`not-valid-${encoding} ${FAKE_SECRET}`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/gzip-bomb") {
+      const body = Buffer.alloc(32 * 1024, "A");
+      body.write(FAKE_SECRET);
+      const compressed = gzipSync(body);
+      assert.ok(compressed.length < 4096);
+      res.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
+      res.end(compressed);
       return;
     }
 
@@ -216,7 +242,7 @@ function startLocalSmokeServer() {
       }
       serverPort = address.port;
       resolve({
-        baseUrl: `http://127.0.0.1:${serverPort}`,
+        baseUrl: `${tls ? "https" : "http"}://127.0.0.1:${serverPort}`,
         port: serverPort,
         getArticleHits: () => articleHits,
         resetArticleHits: () => {
@@ -340,13 +366,13 @@ function parseConnectTarget(rawTarget) {
 function isAllowedProxyTarget(host, port, localPort) {
   const normalizedHost = host.toLowerCase();
   return (
-    (normalizedHost === PUBLIC_SMOKE_HOST && port === 80) ||
+    (normalizedHost === PUBLIC_SMOKE_HOST && (port === 80 || port === 443)) ||
     (normalizedHost === "127.0.0.1" && port === localPort)
   );
 }
 
 // 纯离线正向代理：同时支持 HTTP 绝对 URL 转发与 CONNECT 隧道，仅放行本地 smokeServer 映射目标
-function startLocalProxyServer(localPort) {
+function startLocalProxyServer(localPort, httpsPort) {
   const targets = [];
   const activeSockets = new Set();
 
@@ -367,6 +393,7 @@ function startLocalProxyServer(localPort) {
       targetUrl.port.length > 0 ? Number(targetUrl.port) : targetUrl.protocol === "https:" ? 443 : 80;
     if (
       targetUrl.protocol !== "http:" ||
+      targetPort === 443 ||
       !isAllowedProxyTarget(targetUrl.hostname, targetPort, localPort)
     ) {
       res.writeHead(403, { "content-type": "text/plain" });
@@ -418,7 +445,9 @@ function startLocalProxyServer(localPort) {
       return;
     }
 
-    const upstreamSocket = net.connect(localPort, "127.0.0.1");
+    const upstreamPort =
+      parsed.host === PUBLIC_SMOKE_HOST && parsed.port === 443 ? httpsPort : localPort;
+    const upstreamSocket = net.connect(upstreamPort, "127.0.0.1");
     activeSockets.add(upstreamSocket);
     upstreamSocket.once("close", () => activeSockets.delete(upstreamSocket));
     upstreamSocket.setTimeout(5000, () => {
@@ -486,9 +515,83 @@ function runLinkedomCjsSmoke() {
   );
 }
 
+// 仅编码此测试证书需要的 DER 长度和标签，私钥始终留在内存。
+function der(tag, ...parts) {
+  const body = Buffer.concat(parts);
+  const n = body.length;
+  const length = n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255];
+  return Buffer.concat([Buffer.from([tag, ...length]), body]);
+}
+
+function createSmokeTls() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const sequence = (...parts) => der(0x30, ...parts);
+  const oid = (hex) => der(0x06, Buffer.from(hex, "hex"));
+  const algorithm = sequence(oid("2a8648ce3d040302")); // ecdsa-with-SHA256
+  const host = Buffer.from(PUBLIC_SMOKE_HOST);
+  const name = sequence(der(0x31, sequence(oid("550403"), der(0x0c, host))));
+  const san = sequence(oid("551d11"), der(0x04, sequence(der(0x82, host))));
+  const utc = (time) => der(0x17, Buffer.from(new Date(time).toISOString().replace(/\D/g, "").slice(2, 14) + "Z"));
+  const now = Date.now();
+  const tbs = sequence(
+    der(0xa0, der(0x02, Buffer.from([2]))),
+    der(0x02, Buffer.from([1])),
+    algorithm,
+    name,
+    sequence(utc(now - 60_000), utc(now + 3600_000)),
+    name,
+    publicKey.export({ type: "spki", format: "der" }),
+    der(0xa3, sequence(san)),
+  );
+  const signature = der(0x03, Buffer.from([0]), sign("sha256", tbs, privateKey));
+  const lines = sequence(tbs, algorithm, signature).toString("base64").match(/.{1,64}/g);
+  return {
+    key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    cert: `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`,
+  };
+}
+
 async function runProxyStdioSmoke(localServer) {
-  const proxyServer = await startLocalProxyServer(localServer.port);
+  const tls = createSmokeTls();
+  const dir = mkdtempSync(path.join(os.tmpdir(), "searchmesh-tls-"));
+  const certPath = path.join(dir, "cert.pem");
   try {
+    writeFileSync(certPath, tls.cert);
+    const secureServer = await startLocalSmokeServer(tls);
+    try {
+      await runProxyCases(localServer, secureServer, certPath);
+    } finally {
+      await secureServer.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function runProxyCases(localServer, secureServer, certPath) {
+  const httpsPort = secureServer.port;
+  const proxyServer = await startLocalProxyServer(localServer.port, httpsPort);
+  try {
+    await withStdioClient(
+      DIST_ENTRY,
+      {
+        HTTPS_PROXY: proxyServer.proxyUrl,
+        NODE_EXTRA_CA_CERTS: certPath,
+        SEARXNG_BASE_URL: `https://${PUBLIC_SMOKE_HOST}`,
+      },
+      async (client) => {
+        const result = await client.callTool({
+          name: "web_search",
+          arguments: { query: "https smoke", providers: ["searxng"], mode: "fallback" },
+        });
+        assert.ok(!result.isError, "HTTPS search via CONNECT failed");
+        const payload = parseToolPayload(result);
+        assert.deepEqual(payload.used_providers, ["searxng"]);
+        assert.equal(payload.results[0].title, "SearXNG Smoke Result 1");
+      },
+    );
+    assert.deepEqual(proxyServer.getTargets(), [`CONNECT ${PUBLIC_SMOKE_HOST}:443`]);
+
     // 1. 不含 public.smoke.test 的 NO_PROXY + HTTP_PROXY（严禁设置 NODE_USE_ENV_PROXY）应命中代理
     proxyServer.resetTargets();
     await withStdioClient(
@@ -580,13 +683,17 @@ async function runProxyStdioSmoke(localServer) {
     ]) {
       proxyServer.resetTargets();
       localServer.resetArticleHits();
+      secureServer.resetArticleHits();
       await withStdioClient(
         DIST_ENTRY,
-        envOverrides,
+        { ...envOverrides, HTTPS_PROXY: proxyServer.proxyUrl },
         async (client) => {
           const blockedUrls = [
             `${localServer.baseUrl}/article`,
             "http://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1/article",
+            `https://127.0.0.1:${httpsPort}/article`,
+            "https://169.254.169.254/latest/meta-data",
           ];
           for (const url of blockedUrls) {
             const result = await client.callTool({ name: "web_fetch", arguments: { url } });
@@ -612,6 +719,7 @@ async function runProxyStdioSmoke(localServer) {
         `SSRF-blocked URLs must not touch proxy (${JSON.stringify(envOverrides)}), got targets=${JSON.stringify(proxyServer.getTargets())}`,
       );
       assert.equal(localServer.getArticleHits(), 0, "SSRF-blocked loopback fetch must not hit localServer");
+      assert.equal(secureServer.getArticleHits(), 0, "SSRF-blocked HTTPS loopback fetch must not hit secureServer");
     }
   } finally {
     await proxyServer.close();
@@ -625,6 +733,7 @@ async function runLocalHttpSmoke(localServer) {
   await withStdioClient(
     DIST_ENTRY,
     {
+      EXA_API_KEY: FAKE_SECRET,
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
     },
@@ -639,6 +748,19 @@ async function runLocalHttpSmoke(localServer) {
       assert.equal(searchPayload.results.length, 2, "expected max_results=2 truncation");
       assert.equal(searchPayload.results[0].title, "SearXNG Smoke Result 1");
       assert.equal(searchPayload.results[0].url, "https://example.org/result-1");
+
+      const malformed = await client.callTool({
+        name: "web_search",
+        arguments: { query: "malformed-json-smoke", providers: ["searxng"], mode: "fallback" },
+      });
+      assert.ok(!JSON.stringify(malformed).includes(FAKE_SECRET));
+      assert.equal(malformed.isError, true);
+      const invalid = parseToolPayload(malformed);
+      assert.deepEqual(invalid.used_providers, []);
+      assert.deepEqual(invalid.results, []);
+      assert.equal(invalid.degraded[0]?.provider, "searxng");
+      assert.equal(invalid.degraded[0]?.reason, "invalid_response");
+      assert.match(invalid.degraded[0]?.detail ?? "", /Invalid JSON response:/);
 
       const emptyResult = await client.callTool({
         name: "web_search",
@@ -756,6 +878,36 @@ async function runLocalHttpSmoke(localServer) {
   );
   assert.ok(bigOut.degraded[0]?.detail?.includes("exceeds limit"), `unexpected detail: ${bigOut.degraded[0]?.detail}`);
 
+  // 每个异常独立计流，避免限流掩盖解压错误。
+  for (const route of ["bad-gzip", "bad-br", "gzip-bomb"]) {
+    const mesh = createSearchMesh({
+      env: { SEARCHMESH_MAX_FETCH_BYTES: "4096", EXA_API_KEY: FAKE_SECRET },
+      fetch: localOnlyFetch,
+      lookup,
+    });
+    try {
+      const out = await mesh.fetch({
+        url: `http://${PUBLIC_SMOKE_HOST}/${route}`,
+        providers: ["readability"],
+        format: "text",
+        maxChars: 5000,
+        mode: "fallback",
+      });
+      assert.ok(!JSON.stringify(out).includes(FAKE_SECRET), route);
+      assert.deepEqual(out.usedProviders, [], route);
+      assert.equal(out.degraded[0]?.provider, "readability", route);
+      if (route === "gzip-bomb") {
+        assert.equal(out.degraded[0].reason, "invalid_response");
+        assert.match(out.degraded[0].detail, /exceeds limit of 4096 bytes/);
+      } else {
+        assert.equal(out.degraded[0].reason, "network_error", route);
+        assert.equal(out.degraded[0].detail, "terminated", route);
+      }
+    } finally {
+      await mesh.close();
+    }
+  }
+
   // 2d. /article 真实 Readability + linkedom + domutils + turndown 验证
   const fetchMesh = createSearchMesh({
     env: {
@@ -836,7 +988,7 @@ async function main() {
     await localServer.close();
   }
   console.log(
-    "smoke:stdio OK (direct, symlink, eof, linkedom-cjs, proxy, searxng, error-500, slow, big, article, nested, redirect)",
+    "smoke:stdio OK (direct, symlink, eof, linkedom-cjs, proxy, https-connect, https-ssrf, searxng, malformed-json, error-500, slow, big, bad-gzip, bad-br, gzip-bomb, article, nested, redirect)",
   );
 }
 
