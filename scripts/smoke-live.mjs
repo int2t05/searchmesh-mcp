@@ -23,9 +23,10 @@ const MAX_PROVIDER_EXTRAS_BYTES = 16_384;
 // 与 src/core/errors.ts BEARER_PATTERN 边界对齐。
 const REDACTED_BEARER_PATTERN = /\bBearer \[REDACTED\](?=["\s',;)]|$)/gi;
 const BEARER_LEAK_PATTERN = /\bBearer\s+[^\s"',;)]+/i;
-const AUTH_LEAK_PATTERN = /\bAuthorization["']?\s*[:=]\s*(?!Bearer\s+\[REDACTED\])(?!\[REDACTED\])\S+/i;
+const AUTH_LEAK_PATTERN =
+  /\bAuthorization["']?\s*[:=]\s*(?!["']?(?:(?:Bearer|Basic|Token|Digest|ApiKey)\s+)?\[REDACTED\](?:["'\s,;)]|$))\S+/i;
 const HEADER_KEY_LEAK_PATTERN =
-  /\b(?:x[-_]?api[-_]?key|x[-_]?subscription[-_]?token|api[-_]?key)["']?\s*[:=]\s*(?!\[REDACTED\])\S+/i;
+  /\b(?:x[-_]?api[-_]?key|x[-_]?subscription[-_]?token|api[-_]?key)["']?\s*[:=]\s*(?!["']?\[REDACTED\](?:["'\s,;)]|$))\S+/i;
 const SENSITIVE_KEY_PATTERN =
   /(?:^|[-_])(?:authorization|api[-_]?key|api[-_]?secret|access[-_]?token|auth[-_]?token|refresh[-_]?token|subscription[-_]?token|client[-_]?secret|password|secret|set[-_]?cookie|cookie)$/i;
 
@@ -257,7 +258,7 @@ async function main() {
       });
       // 先分别对未转义的 content 文本及外层元数据做凭证检查，避免二次 JSON 转义误报合法 Bearer [REDACTED]。
       const contents = Array.isArray(result.content) ? result.content : [];
-      assertNoCredentialLeak({ ...result, content: contents.map((item) => (isRecord(item) && typeof item.text === "string" ? { ...item, text: undefined } : item)) }, secrets);
+      assertNoCredentialLeak({ ...result, content: contents.map((item, idx) => (idx === 0 && isRecord(item) && typeof item.text === "string" ? { ...item, text: undefined } : item)) }, secrets);
       const first = contents[0];
       if (!isRecord(first) || first.type !== "text" || typeof first.text !== "string") {
         throw new Error("INVALID_TOOL_RESULT");
