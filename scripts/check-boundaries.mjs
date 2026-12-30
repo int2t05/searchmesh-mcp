@@ -198,8 +198,11 @@ function forbiddenEdge(from, to, node) {
   if (target === "unknown") return target;
   if (target === "shell" && source !== "shell") return target;
   switch (source) {
-    case "foundation":
-      return !(/** @type {number} */ (levels.get(to)) < /** @type {number} */ (levels.get(from))) && source;
+    case "foundation": {
+      const toLevel = levels.get(to);
+      const fromLevel = levels.get(from);
+      return (toLevel === undefined || fromLevel === undefined || !(toLevel < fromLevel)) && source;
+    }
     case "network":
       return target !== "foundation" && !(from === "src/core/ssrf.ts" && to === "src/core/proxy.ts") && source;
     case "orchestration":

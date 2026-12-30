@@ -20,7 +20,10 @@ function staticValue(expr) {
   ) {
     const left = staticValue(unwrapped.left);
     const right = staticValue(unwrapped.right);
-    return left === undefined || right === undefined ? undefined : /** @type {number} */ (left) + /** @type {number} */ (right);
+    if (left === undefined || right === undefined) return undefined;
+    return typeof left === "string" || typeof right === "string"
+      ? `${String(left)}${String(right)}`
+      : Number(left) + Number(right);
   }
   if (ts.isTemplateExpression(unwrapped)) {
     let text = unwrapped.head.text;
