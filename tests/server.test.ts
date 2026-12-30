@@ -1,3 +1,4 @@
+import { required, type ParsedResult } from "./required.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,14 +66,14 @@ function readTextContent(result: unknown): string {
   return first.text;
 }
 
-function parseJsonResult<T>(result: unknown): { payload: T; isError: boolean } {
+function parseJsonResult(result: unknown): ParsedResult<unknown> {
   const isError =
     typeof result === "object" &&
     result !== null &&
     "isError" in result &&
     result.isError === true;
   return {
-    payload: JSON.parse(readTextContent(result)) as T,
+    payload: JSON.parse(readTextContent(result)) as unknown,
     isError,
   };
 }
@@ -133,11 +134,11 @@ describe("MCP Server", () => {
     });
 
     interface StatusPayload {
-      providers: Array<Record<string, unknown>>;
+      providers: Record<string, unknown>[];
     }
 
     const allResult = await client.callTool({ name: "providers_status", arguments: {} });
-    const all = parseJsonResult<StatusPayload>(allResult);
+    const all = parseJsonResult(allResult) as ParsedResult<StatusPayload>;
     expect(all.isError).toBe(false);
     expect(all.payload.providers).toHaveLength(10);
 
@@ -238,12 +239,12 @@ describe("MCP Server", () => {
     ] as const) {
       const entry = byKey(kind, id);
       expect(entry).toBeDefined();
-      expect("capabilities" in entry!).toBe(false);
+      expect("capabilities" in required(entry)).toBe(false);
     }
 
-    const searchOnly = parseJsonResult<StatusPayload>(
+    const searchOnly = parseJsonResult(
       await client.callTool({ name: "providers_status", arguments: { kind: "search" } }),
-    );
+    ) as ParsedResult<StatusPayload>;
     expect(searchOnly.payload.providers.map((item) => item["id"])).toEqual([
       "exa",
       "tavily",
@@ -253,9 +254,9 @@ describe("MCP Server", () => {
       "duckduckgo",
     ]);
 
-    const fetchOnly = parseJsonResult<StatusPayload>(
+    const fetchOnly = parseJsonResult(
       await client.callTool({ name: "providers_status", arguments: { kind: "fetch" } }),
-    );
+    ) as ParsedResult<StatusPayload>;
     expect(fetchOnly.payload.providers.map((item) => item["id"])).toEqual([
       "firecrawl",
       "jina",
@@ -293,19 +294,19 @@ describe("MCP Server", () => {
     });
 
     interface SearchPayload {
-      results: Array<Record<string, unknown>>;
+      results: Record<string, unknown>[];
       used_providers: string[];
-      degraded: Array<{ provider: string; reason: string; detail?: string }>;
+      degraded: { provider: string; reason: string; detail?: string }[];
       cache_hit: boolean;
       provider_extras?: Record<string, unknown>;
     }
 
-    const first = parseJsonResult<SearchPayload>(
+    const first = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: { query: "searchmesh", max_results: 3, freshness: "month" },
       }),
-    );
+    ) as ParsedResult<SearchPayload>;
     expect(first.isError).toBe(false);
     expect(first.payload).toEqual({
       results: [
@@ -334,12 +335,12 @@ describe("MCP Server", () => {
     });
     expect(fetchStub).toHaveBeenCalledTimes(1);
 
-    const second = parseJsonResult<SearchPayload>(
+    const second = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: { query: "searchmesh", max_results: 3, freshness: "month" },
       }),
-    );
+    ) as ParsedResult<SearchPayload>;
     expect(second.isError).toBe(false);
     expect(second.payload.cache_hit).toBe(true);
     expect(fetchStub).toHaveBeenCalledTimes(1);
@@ -358,16 +359,16 @@ describe("MCP Server", () => {
     interface SearchPayload {
       results: unknown[];
       used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
+      degraded: { provider: string; reason: string }[];
       cache_hit: boolean;
     }
 
-    const res = parseJsonResult<SearchPayload>(
+    const res = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: { query: "outage test" },
       }),
-    );
+    ) as ParsedResult<SearchPayload>;
     expect(res.isError).toBe(true);
     expect(res.payload.used_providers).toEqual([]);
     expect(res.payload.results).toEqual([]);
@@ -407,16 +408,16 @@ describe("MCP Server", () => {
       content: string;
       truncated: boolean;
       used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
+      degraded: { provider: string; reason: string }[];
       cache_hit: boolean;
     }
 
-    const first = parseJsonResult<FetchPayload>(
+    const first = parseJsonResult(
       await client.callTool({
         name: "web_fetch",
         arguments: { url: "https://example.com/article", format: "markdown", max_chars: 2000 },
       }),
-    );
+    ) as ParsedResult<FetchPayload>;
     expect(first.isError).toBe(false);
     expect(first.payload.url).toBe("https://example.com/article");
     expect(first.payload.final_url).toBe("https://example.com/article");
@@ -427,12 +428,12 @@ describe("MCP Server", () => {
     expect(first.payload.cache_hit).toBe(false);
     expect(fetchStub).toHaveBeenCalledTimes(1);
 
-    const second = parseJsonResult<FetchPayload>(
+    const second = parseJsonResult(
       await client.callTool({
         name: "web_fetch",
         arguments: { url: "https://example.com/article", format: "markdown", max_chars: 2000 },
       }),
-    );
+    ) as ParsedResult<FetchPayload>;
     expect(second.isError).toBe(false);
     expect(second.payload.cache_hit).toBe(true);
     expect(fetchStub).toHaveBeenCalledTimes(1);
@@ -447,16 +448,16 @@ describe("MCP Server", () => {
 
     interface FetchPayload {
       used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
+      degraded: { provider: string; reason: string }[];
     }
 
     for (const url of [
       "http://127.0.0.1/secret",
       "http://169.254.169.254/latest/meta-data",
     ]) {
-      const res = parseJsonResult<FetchPayload>(
+      const res = parseJsonResult(
         await client.callTool({ name: "web_fetch", arguments: { url } }),
-      );
+      ) as ParsedResult<FetchPayload>;
       expect(res.isError).toBe(true);
       expect(res.payload.used_providers).toEqual([]);
       expect(res.payload.degraded[0]?.provider).toBe("ssrf_guard");
@@ -505,12 +506,12 @@ describe("MCP Server", () => {
     );
 
     const client = await connectServer(mesh);
-    const res = parseJsonResult<{ error: string }>(
+    const res = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: { query: "trigger error" },
       }),
-    );
+    ) as ParsedResult<{ error: string }>;
 
     expect(res.isError).toBe(true);
     expect(res.payload.error).not.toContain(configuredSecret);
@@ -535,15 +536,15 @@ describe("MCP Server", () => {
 
     interface FetchPayload {
       used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
+      degraded: { provider: string; reason: string }[];
     }
 
-    const res = parseJsonResult<FetchPayload>(
+    const res = parseJsonResult(
       await client.callTool({
         name: "web_fetch",
         arguments: { url: "https://hanging.example.com/doc" },
       }),
-    );
+    ) as ParsedResult<FetchPayload>;
 
     expect(res.isError).toBe(true);
     expect(res.payload.used_providers).toEqual([]);
@@ -584,11 +585,11 @@ describe("MCP Server", () => {
     const client = await connectServer(mesh);
 
     interface SearchPayload {
-      results: Array<Record<string, unknown>>;
+      results: Record<string, unknown>[];
       cache_hit: boolean;
     }
 
-    const first = parseJsonResult<SearchPayload>(
+    const first = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: {
@@ -597,7 +598,7 @@ describe("MCP Server", () => {
           exclude_domains: ["spam.example.com"],
         },
       }),
-    );
+    ) as ParsedResult<SearchPayload>;
     expect(first.isError).toBe(false);
     expect(first.payload.cache_hit).toBe(false);
     expect(first.payload.results).toEqual([
@@ -608,11 +609,11 @@ describe("MCP Server", () => {
         provider: "exa",
       },
     ]);
-    expect("score" in first.payload.results[0]!).toBe(false);
-    expect("published_at" in first.payload.results[0]!).toBe(false);
+    expect("score" in required(first.payload.results[0])).toBe(false);
+    expect("published_at" in required(first.payload.results[0])).toBe(false);
 
     now = 1_600;
-    const expired = parseJsonResult<SearchPayload>(
+    const expired = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: {
@@ -621,7 +622,7 @@ describe("MCP Server", () => {
           exclude_domains: ["spam.example.com"],
         },
       }),
-    );
+    ) as ParsedResult<SearchPayload>;
     expect(expired.payload.cache_hit).toBe(false);
     expect(fetchStub).toHaveBeenCalledTimes(2);
   });
@@ -640,21 +641,21 @@ describe("MCP Server", () => {
 
     const client = await connectServer(mesh);
 
-    const searchErr = parseJsonResult<{ error: string }>(
+    const searchErr = parseJsonResult(
       await client.callTool({ name: "web_search", arguments: { query: "boom" } }),
-    );
+    ) as ParsedResult<{ error: string }>;
     expect(searchErr.isError).toBe(true);
     expect(searchErr.payload.error).toBe("search panic [REDACTED]");
 
-    const fetchErr = parseJsonResult<{ error: string }>(
+    const fetchErr = parseJsonResult(
       await client.callTool({ name: "web_fetch", arguments: { url: "https://example.com" } }),
-    );
+    ) as ParsedResult<{ error: string }>;
     expect(fetchErr.isError).toBe(true);
     expect(fetchErr.payload.error).toBe("fetch panic [REDACTED]");
 
-    const statusErr = parseJsonResult<{ error: string }>(
+    const statusErr = parseJsonResult(
       await client.callTool({ name: "providers_status", arguments: {} }),
-    );
+    ) as ParsedResult<{ error: string }>;
     expect(statusErr.isError).toBe(true);
     expect(statusErr.payload.error).toBe("status panic [REDACTED]");
   });
@@ -717,7 +718,7 @@ describe("MCP Server", () => {
 
     const mesh = createSearchMesh({
       env: {
-        HTTP_PROXY: `http://127.0.0.1:${proxyAddr.port}`,
+        HTTP_PROXY: `http://127.0.0.1:${String(proxyAddr.port)}`,
         SEARXNG_BASE_URL: "http://searx.example.invalid",
         SEARCHMESH_SEARCH_ORDER: "searxng",
         SEARCHMESH_FETCH_ORDER: "readability",
@@ -749,11 +750,11 @@ describe("MCP Server", () => {
       expect(proxyAuthorities).toHaveLength(1);
     } finally {
       await mesh.close();
-      proxyServer.closeAllConnections?.();
-      targetServer.closeAllConnections?.();
+      proxyServer.closeAllConnections();
+      targetServer.closeAllConnections();
       await Promise.all([
-        new Promise<void>((resolve) => proxyServer.close(() => resolve())),
-        new Promise<void>((resolve) => targetServer.close(() => resolve())),
+        new Promise<void>((resolve) => proxyServer.close(() => { resolve(); })),
+        new Promise<void>((resolve) => targetServer.close(() => { resolve(); })),
       ]);
     }
   });
@@ -829,26 +830,26 @@ describe("MCP Server", () => {
 
     const { tools } = await client.listTools();
     const webSearch = tools.find((tool) => tool.name === "web_search");
-    const searchProps = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const searchProps = webSearch?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
     const searchProviderOpts = searchProps?.["provider_options"];
     expect(searchProviderOpts?.["type"]).toBe("object");
     expect(searchProviderOpts?.["additionalProperties"]).toBe(false);
-    expect(Object.keys((searchProviderOpts?.["properties"] as Record<string, unknown>) ?? {})).toEqual([
+    expect(Object.keys((searchProviderOpts?.["properties"] as Record<string, unknown> | undefined) ?? {})).toEqual([
       "tavily",
     ]);
 
     const webFetch = tools.find((tool) => tool.name === "web_fetch");
-    const fetchProps = webFetch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const fetchProps = webFetch?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
     expect(
       Object.keys(
-        (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown>) ?? {},
+        (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
       ),
     ).toEqual(["firecrawl"]);
 
     // providers_status 仅在声明 capabilities 时输出
-    const statusRes = parseJsonResult<{ providers: Array<Record<string, unknown>> }>(
+    const statusRes = parseJsonResult(
       await client.callTool({ name: "providers_status", arguments: {} }),
-    );
+    ) as ParsedResult<{ providers: Record<string, unknown>[] }>;
     const tavilyStatus = statusRes.payload.providers.find((p) => p["id"] === "tavily");
     const ddgStatus = statusRes.payload.providers.find((p) => p["id"] === "duckduckgo");
     const firecrawlStatus = statusRes.payload.providers.find((p) => p["id"] === "firecrawl");
@@ -857,24 +858,24 @@ describe("MCP Server", () => {
       extras: ["answer"],
       defaults: ["include_answer"],
     });
-    expect("capabilities" in ddgStatus!).toBe(false);
+    expect("capabilities" in required(ddgStatus)).toBe(false);
     expect(firecrawlStatus?.["capabilities"]).toEqual({
       options: ["only_main_content"],
       extras: ["metadata"],
     });
 
     // 无 extras 时省略 provider_extras；传入 provider_options.tavily 时隐式置顶并输出 provider_extras
-    const plainSearch = parseJsonResult<Record<string, unknown>>(
+    const plainSearch = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: { query: "plain" },
       }),
-    );
+    ) as ParsedResult<Record<string, unknown>>;
     expect(plainSearch.isError).toBe(false);
     expect(plainSearch.payload["used_providers"]).toEqual(["duckduckgo"]);
     expect("provider_extras" in plainSearch.payload).toBe(false);
 
-    const optSearch = parseJsonResult<Record<string, unknown>>(
+    const optSearch = parseJsonResult(
       await client.callTool({
         name: "web_search",
         arguments: {
@@ -882,12 +883,12 @@ describe("MCP Server", () => {
           provider_options: { tavily: { search_depth: "basic", include_answer: true } },
         },
       }),
-    );
+    ) as ParsedResult<Record<string, unknown>>;
     expect(optSearch.isError).toBe(false);
     expect(optSearch.payload["used_providers"]).toEqual(["tavily"]);
     expect(optSearch.payload["provider_extras"]).toEqual({ tavily: { answer: "42" } });
 
-    const optFetch = parseJsonResult<Record<string, unknown>>(
+    const optFetch = parseJsonResult(
       await client.callTool({
         name: "web_fetch",
         arguments: {
@@ -896,7 +897,7 @@ describe("MCP Server", () => {
           provider_options: { firecrawl: { only_main_content: true } },
         },
       }),
-    );
+    ) as ParsedResult<Record<string, unknown>>;
     expect(optFetch.isError).toBe(false);
     expect(optFetch.payload["used_providers"]).toEqual(["firecrawl"]);
     expect(optFetch.payload["provider_extras"]).toEqual({

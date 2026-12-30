@@ -1,3 +1,4 @@
+import { required } from "../required.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
 import { ProviderError } from "../../src/core/errors.js";
@@ -74,7 +75,7 @@ describe("createSearchProviders", () => {
 });
 
 describe("missing_key guard", () => {
-  const cases: Array<{ provider: SearchProvider; envKey: string; validValue: string }> = [
+  const cases: { provider: SearchProvider; envKey: string; validValue: string }[] = [
     { provider: createExaSearchProvider(), envKey: "EXA_API_KEY", validValue: "exa-k" },
     { provider: createTavilySearchProvider(), envKey: "TAVILY_API_KEY", validValue: "tv-k" },
     { provider: createBraveSearchProvider(), envKey: "BRAVE_API_KEY", validValue: "br-k" },
@@ -163,7 +164,7 @@ describe("exa search provider", () => {
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0]!;
+    const [url, init] = required(fetchMock.mock.calls[0]);
     expect(url).toBe("https://api.exa.ai/search");
     expect(init?.method).toBe("POST");
     expect(init?.signal).toBe(ctx.signal);
@@ -200,8 +201,8 @@ describe("exa search provider", () => {
         snippet: `${"a".repeat(397)}...`,
       },
     ]);
-    expect("score" in items[1]!).toBe(false);
-    expect("publishedAt" in items[1]!).toBe(false);
+    expect("score" in required(items[1])).toBe(false);
+    expect("publishedAt" in required(items[1])).toBe(false);
   });
 
   it("钳制 numResults 在 1..20、忽略非法 freshness 并使用 ctx.now 计算 startPublishedDate", async () => {
@@ -334,7 +335,7 @@ describe("tavily search provider", () => {
       ctx,
     );
 
-    const [url, init] = fetchMock.mock.calls[0]!;
+    const [url, init] = required(fetchMock.mock.calls[0]);
     expect(url).toBe("https://api.tavily.com/search");
     expect(init?.method).toBe("POST");
     expect(init?.signal).toBe(ctx.signal);
@@ -459,7 +460,7 @@ describe("brave search provider", () => {
       ctx,
     );
 
-    const [rawUrl, init] = fetchMock.mock.calls[0]!;
+    const [rawUrl, init] = required(fetchMock.mock.calls[0]);
     const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe(
       "https://api.search.brave.com/res/v1/web/search",
@@ -501,7 +502,7 @@ describe("brave search provider", () => {
       },
       ctx,
     );
-    expect(new URL(readRequestUrl(fetchMock.mock.calls[0]![0])).searchParams.get("q")).toBe(
+    expect(new URL(readRequestUrl(required(fetchMock.mock.calls[0])[0])).searchParams.get("q")).toBe(
       "brave api site:a.com -site:b.com",
     );
 
@@ -524,7 +525,7 @@ describe("brave search provider", () => {
       },
       ctx,
     );
-    expect(new URL(readRequestUrl(fetchMock.mock.calls[1]![0])).searchParams.get("q")).toBe(
+    expect(new URL(readRequestUrl(required(fetchMock.mock.calls[1])[0])).searchParams.get("q")).toBe(
       "brave api (site:a.com OR site:b.com) -site:c.com",
     );
   });
@@ -594,7 +595,7 @@ describe("brave search provider", () => {
       makeContext(edgeFetch, { BRAVE_API_KEY: secret }),
     );
     expect(edgeItems).toEqual([{ title: "", url: "https://example.org/minimal", snippet: "" }]);
-    const parsedEdgeUrl = new URL(readRequestUrl(edgeFetch.mock.calls[0]![0]));
+    const parsedEdgeUrl = new URL(readRequestUrl(required(edgeFetch.mock.calls[0])[0]));
     expect(parsedEdgeUrl.searchParams.get("count")).toBe("1");
     expect(parsedEdgeUrl.searchParams.get("freshness")).toBeNull();
 
@@ -669,7 +670,7 @@ describe("deepseek search provider", () => {
     const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: secret });
     const items = await provider.search({ query: "deepseek search", maxResults: 80 }, ctx);
 
-    const [url, init] = fetchMock.mock.calls[0]!;
+    const [url, init] = required(fetchMock.mock.calls[0]);
     expect(url).toBe("https://api.deepseek.com/v1/tools/search");
     expect(init?.method).toBe("POST");
     expect(init?.signal).toBe(ctx.signal);
@@ -851,7 +852,7 @@ describe("searxng search provider", () => {
       ctx,
     );
 
-    const [rawUrl, init] = fetchMock.mock.calls[0]!;
+    const [rawUrl, init] = required(fetchMock.mock.calls[0]);
     const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe("https://search.local/search");
     expect(parsedUrl.searchParams.get("q")).toBe(
@@ -1008,7 +1009,7 @@ describe("duckduckgo search provider", () => {
       snippet: "",
     });
 
-    const [rawUrl, init] = fetchMock.mock.calls[0]!;
+    const [rawUrl, init] = required(fetchMock.mock.calls[0]);
     const parsedUrl = new URL(readRequestUrl(rawUrl));
     expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe("https://html.duckduckgo.com/html/");
     expect(parsedUrl.searchParams.get("q")).toBe("node mcp");
@@ -1037,7 +1038,7 @@ describe("duckduckgo search provider", () => {
     const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(htmlResponse("<html></html>")));
     const ctx = makeContext(fetchMock);
 
-    const expectedDf: Array<[Freshness, string]> = [
+    const expectedDf: [Freshness, string][] = [
       ["day", "d"],
       ["week", "w"],
       ["month", "m"],
@@ -1054,7 +1055,7 @@ describe("duckduckgo search provider", () => {
         },
         ctx,
       );
-      const parsed = new URL(readRequestUrl(fetchMock.mock.calls.at(-1)![0]));
+      const parsed = new URL(readRequestUrl(required(fetchMock.mock.calls.at(-1))[0]));
       expect(parsed.searchParams.get("q")).toBe("node mcp (site:a.com OR site:b.com) -site:c.com");
       expect(parsed.searchParams.get("df")).toBe(df);
     }
@@ -1063,7 +1064,7 @@ describe("duckduckgo search provider", () => {
       { query: "node mcp", maxResults: 5, freshness: "decade" as unknown as Freshness },
       ctx,
     );
-    const invalidParsed = new URL(readRequestUrl(fetchMock.mock.calls.at(-1)![0]));
+    const invalidParsed = new URL(readRequestUrl(required(fetchMock.mock.calls.at(-1))[0]));
     expect(invalidParsed.searchParams.get("df")).toBeNull();
   });
 

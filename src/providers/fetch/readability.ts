@@ -37,7 +37,15 @@ function extractContentType(response: Response): string {
   return header.split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
-function extractFallbackBodyText(document: Document): string {
+function fallbackTitle(document: { title?: string | null }): string {
+  return document.title?.trim() ?? "";
+}
+
+function fallbackHtml(document: { body: HTMLElement | null }): string {
+  return document.body?.innerHTML ?? "";
+}
+
+function extractFallbackBodyText(document: { body: ParentNode | null }): string {
   const body = document.body;
   if (body === null) {
     return "";
@@ -108,12 +116,13 @@ export class ReadabilityFetchProvider implements FetchProvider {
     try {
       const { document } = parseHTML(rawBody);
       const article = new Readability(document).parse();
-      const title = article?.title?.trim() || document.title?.trim() || "";
+      const articleTitle = article?.title?.trim();
+      const title = articleTitle?.length ? articleTitle : fallbackTitle(document);
 
       const content =
         input.format === "markdown"
           ? normalizeWhitespace(
-              turndownService.turndown(article?.content ?? document.body?.innerHTML ?? ""),
+              turndownService.turndown(article?.content ?? fallbackHtml(document)),
             )
           : normalizeWhitespace(article?.textContent ?? extractFallbackBodyText(document));
 

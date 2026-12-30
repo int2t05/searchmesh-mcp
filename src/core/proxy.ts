@@ -179,8 +179,7 @@ export function shouldBypassProxy(rawUrl: string, noProxy: string | undefined): 
     const entryIpv6 = parseIpv6WithZone(normalizedEntry);
     if (entryIpv6 !== undefined) {
       if (
-        targetIpv6 !== undefined &&
-        targetIpv6.value === entryIpv6.value &&
+        targetIpv6?.value === entryIpv6.value &&
         targetIpv6.zone === entryIpv6.zone
       ) {
         return true;

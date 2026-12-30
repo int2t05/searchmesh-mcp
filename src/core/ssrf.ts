@@ -136,7 +136,7 @@ function isReservedHostname(hostname: string): boolean {
 }
 
 async function defaultDnsLookup(hostname: string): Promise<DnsLookupAddress[]> {
-  const records = await dnsLookup(hostname, { all: true, verbatim: true });
+  const records = await dnsLookup(hostname, { all: true, order: "verbatim" });
   return records.map((record) => ({ address: record.address, family: record.family }));
 }
 
@@ -372,14 +372,14 @@ export async function ssrfSafeFetch(
     if (!location) {
       throw new ProviderError(
         "http_error",
-        `Redirect response (${response.status}) missing Location header`,
+        `Redirect response (${String(response.status)}) missing Location header`,
         response.status,
       );
     }
     if (redirects >= maxRedirects) {
       throw new ProviderError(
         "http_error",
-        `Too many redirects (exceeded ${maxRedirects})`,
+        `Too many redirects (exceeded ${String(maxRedirects)})`,
         response.status,
       );
     }

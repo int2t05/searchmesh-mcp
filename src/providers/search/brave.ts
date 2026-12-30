@@ -103,8 +103,8 @@ export function createBraveSearchProvider(): SearchProvider {
           url,
           snippet: readString(rawItem, "description")?.trim() ?? "",
         };
-        const publishedAt =
-          readString(rawItem, "page_age")?.trim() || readString(rawItem, "age")?.trim();
+        const pageAge = readString(rawItem, "page_age")?.trim();
+        const publishedAt = pageAge?.length ? pageAge : readString(rawItem, "age")?.trim();
         if (publishedAt !== undefined && publishedAt.length > 0) {
           item.publishedAt = publishedAt;
         }
