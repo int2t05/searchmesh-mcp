@@ -128,7 +128,7 @@ npm run check:audit
 - Search 读取 `EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`DEEPSEEK_API_KEY`、`SEARXNG_BASE_URL`，每源请求 1 条结果。
 - Fetch 读取 `FIRECRAWL_API_KEY`、`JINA_API_KEY`、`DEEPSEEK_API_KEY`，每源抓取 `https://example.com/`，正文上限 1000 字符。
 
-仅调用已配置的渠道。可用 `SMOKE_LIVE_PROVIDERS` 按逗号分隔的 ID 缩小范围（如 `exa,jina`，`deepseek` 会检查两个工具）。通过 `dist/index.js` 的 MCP stdio 校验来源、结果、扩展和凭证泄漏，仅打印各源 PASS/FAIL。任一失败或无匹配配置（`NO_CREDENTIALS`）均退出 1。
+仅调用已配置凭证的渠道（不含免 Key 渠道：`jina` 须配 Key，`duckduckgo`/`readability` 不在此脚本内）。可用 `SMOKE_LIVE_PROVIDERS` 按逗号分隔的 ID 缩小范围（如 `exa,jina`，`deepseek` 会检查两个工具）。通过 `dist/index.js` 的 MCP stdio 校验来源、结果、扩展和凭证泄漏，仅打印各源 PASS/FAIL。任一失败或无匹配配置（`NO_CREDENTIALS`）均退出 1。
 
 ## 协作文档
 

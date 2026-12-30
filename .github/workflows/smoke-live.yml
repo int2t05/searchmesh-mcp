@@ -1,4 +1,4 @@
-name: Smoke live
+name: Smoke Live
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  smoke:
+  smoke-live:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -16,7 +16,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: "24"
+          cache: "npm"
       - run: npm ci
       - run: npm run build
       - run: npm run smoke:live

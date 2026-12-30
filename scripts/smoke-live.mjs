@@ -1,3 +1,4 @@
+// 按需真实渠道巡检脚本：仅在配置对应凭证时通过 dist/index.js stdio 接口发起最小调用。
 import { Buffer } from "node:buffer";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -15,6 +16,19 @@ const keys = {
   jina: "JINA_API_KEY",
 };
 
+// 与 docs/architecture.md 对齐：仅以下渠道允许返回 provider_extras。
+const EXTRAS_ALLOWED = new Set(["search:exa", "search:tavily", "search:deepseek", "fetch:firecrawl", "fetch:jina"]);
+// 与 src/core/extras.ts DEFAULT_MAX_PROVIDER_EXTRAS_BYTES 对齐；verify 中 test:coverage 先于 build，此处不可静态导入 dist/。
+const MAX_PROVIDER_EXTRAS_BYTES = 16_384;
+// 与 src/core/errors.ts BEARER_PATTERN 边界对齐。
+const REDACTED_BEARER_PATTERN = /\bBearer \[REDACTED\](?=["\s',;)]|$)/gi;
+const BEARER_LEAK_PATTERN = /\bBearer\s+[^\s"',;)]+/i;
+const AUTH_LEAK_PATTERN = /\bAuthorization["']?\s*[:=]\s*(?!Bearer\s+\[REDACTED\])(?!\[REDACTED\])\S+/i;
+const HEADER_KEY_LEAK_PATTERN =
+  /\b(?:x[-_]?api[-_]?key|x[-_]?subscription[-_]?token|api[-_]?key)["']?\s*[:=]\s*(?!\[REDACTED\])\S+/i;
+const SENSITIVE_KEY_PATTERN =
+  /(?:^|[-_])(?:authorization|api[-_]?key|api[-_]?secret|access[-_]?token|auth[-_]?token|refresh[-_]?token|subscription[-_]?token|client[-_]?secret|password|secret|set[-_]?cookie|cookie)$/i;
+
 /** @param {string} value */
 function validBaseUrl(value) {
   try {
@@ -26,17 +40,28 @@ function validBaseUrl(value) {
   }
 }
 
+/** @param {string} value */
+function validHttpUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 /** @param {NodeJS.ProcessEnv} env */
 export function selectConfiguredLiveTargets(env) {
   const filter = env.SMOKE_LIVE_PROVIDERS?.trim().toLowerCase();
-  const allowed = filter?.split(",").map(id => id.trim());
+  const allowed = filter ? filter.split(",").map((id) => id.trim()).filter(Boolean) : undefined;
   /** @type {{kind: Kind, providerId: string}[]} */
   const targets = [];
   /** @param {Kind} kind @param {string[]} ids */
   function add(kind, ids) {
     for (const providerId of ids) {
-      const value = env[keys[providerId]]?.trim();
-      if (!value || (filter && !allowed?.includes(providerId))) continue;
+      const envName = keys[providerId];
+      const value = envName ? env[envName]?.trim() : "";
+      if (!value || (allowed && !allowed.includes(providerId))) continue;
       if (providerId === "searxng" && !validBaseUrl(value)) continue;
       targets.push({ kind, providerId });
     }
@@ -52,18 +77,64 @@ function isRecord(value) {
 }
 
 /** @param {string} text @param {readonly string[]} secrets */
-function checkSecrets(text, secrets) {
-  const normalized = text.replace(/%[a-f\d]{2}/gi, part => part.toUpperCase());
+function checkStringForSecrets(text, secrets) {
+  const normalized = text.replace(/%[a-f\d]{2}/gi, (part) => part.toUpperCase());
   for (const secret of secrets) {
     if (!secret) continue;
-    const encoded = encodeURIComponent(secret);
-    if (text.includes(JSON.stringify(secret).slice(1, -1)) || normalized.includes(encoded)
-      || normalized.includes(encoded.replaceAll("%20", "+"))) {
+    const encoded = encodeURIComponent(secret).replace(/%[a-f\d]{2}/gi, (part) => part.toUpperCase());
+    if (text.includes(secret) || normalized.includes(encoded) || normalized.includes(encoded.replaceAll("%20", "+"))) {
       throw new Error("CREDENTIAL_LEAK");
     }
   }
-  if (/\bBearer(?:\s|\\t)+[^\s"]+/i.test(text.replace(/\bBearer \[REDACTED\](?=["\s,;]|$)/gi, ""))) {
+  const withoutRedactedBearer = text.replace(REDACTED_BEARER_PATTERN, "");
+  if (
+    BEARER_LEAK_PATTERN.test(withoutRedactedBearer) ||
+    AUTH_LEAK_PATTERN.test(text) ||
+    HEADER_KEY_LEAK_PATTERN.test(text)
+  ) {
     throw new Error("CREDENTIAL_LEAK");
+  }
+}
+
+/**
+ * 递归检查原始字符串值与键名，避免外层 JSON.stringify 二次转义引发 Bearer [REDACTED] 误报或 \n 漏检。
+ * @param {unknown} value
+ * @param {readonly string[]} secrets
+ */
+export function assertNoCredentialLeak(value, secrets) {
+  if (typeof value === "string") {
+    checkStringForSecrets(value, secrets);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertNoCredentialLeak(item, secrets);
+    }
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const key of Object.getOwnPropertyNames(value)) {
+      checkStringForSecrets(key, secrets);
+      assertNoCredentialLeak(/** @type {Record<string, unknown>} */ (value)[key], secrets);
+    }
+  }
+}
+
+/** @param {unknown} node */
+function assertExtrasSafe(node) {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      assertExtrasSafe(item);
+    }
+    return;
+  }
+  if (typeof node !== "object" || node === null) return;
+  if (!isRecord(node)) throw new Error("INVALID_EXTRAS");
+  for (const key of Object.getOwnPropertyNames(node)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype" || SENSITIVE_KEY_PATTERN.test(key)) {
+      throw new Error("INVALID_EXTRAS");
+    }
+    assertExtrasSafe(node[key]);
   }
 }
 
@@ -75,45 +146,104 @@ function checkSecrets(text, secrets) {
  */
 export function validateLiveToolResponse(kind, providerId, payload, secrets) {
   if (!isRecord(payload)) throw new Error("INVALID_PAYLOAD");
-  checkSecrets(JSON.stringify(payload), secrets);
-  if (!Array.isArray(payload.used_providers) || !payload.used_providers.includes(providerId)) {
+  assertNoCredentialLeak(payload, secrets);
+  if (
+    !Array.isArray(payload.used_providers) ||
+    payload.used_providers.length !== 1 ||
+    payload.used_providers[0] !== providerId
+  ) {
     throw new Error("WRONG_PROVIDER");
   }
-  if (kind === "search"
-    ? !Array.isArray(payload.results) || !payload.results.length || !payload.results.every(isRecord)
-    : typeof payload.content !== "string" || !payload.content.trim()) {
-    throw new Error("EMPTY_RESULT");
+  if (!Array.isArray(payload.degraded) || typeof payload.cache_hit !== "boolean") {
+    throw new Error("INVALID_PAYLOAD");
+  }
+  if (kind === "search") {
+    if (!Array.isArray(payload.results) || payload.results.length !== 1) {
+      throw new Error("EMPTY_RESULT");
+    }
+    const item = payload.results[0];
+    if (
+      !isRecord(item) ||
+      typeof item.title !== "string" || !item.title.trim() ||
+      typeof item.url !== "string" || !validHttpUrl(item.url) ||
+      typeof item.snippet !== "string" ||
+      item.provider !== providerId
+    ) {
+      throw new Error("INVALID_PAYLOAD");
+    }
+  } else {
+    if (
+      typeof payload.url !== "string" || !validHttpUrl(payload.url) ||
+      typeof payload.final_url !== "string" || !validHttpUrl(payload.final_url) ||
+      typeof payload.title !== "string" ||
+      typeof payload.content !== "string" || !payload.content.trim() ||
+      typeof payload.truncated !== "boolean"
+    ) {
+      throw new Error("INVALID_PAYLOAD");
+    }
   }
   if (!("provider_extras" in payload)) return;
+  if (!EXTRAS_ALLOWED.has(`${kind}:${providerId}`)) {
+    throw new Error("INVALID_EXTRAS");
+  }
   const extras = payload.provider_extras;
-  if (!isRecord(extras) || Object.keys(extras).length !== 1 || !isRecord(extras[providerId])) {
+  if (
+    !isRecord(extras) ||
+    Object.getOwnPropertyNames(extras).length !== 1 ||
+    !Object.hasOwn(extras, providerId)
+  ) {
     throw new Error("INVALID_EXTRAS");
   }
-  // 与 core/extras 的单源 UTF-8 预算一致，不计外层命名空间。
-  const json = JSON.stringify(extras[providerId]);
-  if (Buffer.byteLength(json) > 16_384 ||
-    /"(?:authorization|(?:x[-_])?api[-_]?key|(?:access[-_])?token|password|secret|cookie)":/i.test(json)) {
+  const providerExtras = extras[providerId];
+  if (!isRecord(providerExtras) || Object.getOwnPropertyNames(providerExtras).length === 0) {
     throw new Error("INVALID_EXTRAS");
   }
+  assertExtrasSafe(providerExtras);
+  if (Buffer.byteLength(JSON.stringify(providerExtras)) > MAX_PROVIDER_EXTRAS_BYTES) {
+    throw new Error("INVALID_EXTRAS");
+  }
+}
+
+/** @param {NodeJS.ProcessEnv} env */
+function collectSecrets(env) {
+  /** @type {string[]} */
+  const secrets = [];
+  for (const [providerId, envName] of Object.entries(keys)) {
+    const raw = env[envName]?.trim() ?? "";
+    if (!raw) continue;
+    // SEARXNG_BASE_URL 属于地址配置而非 API Key，仅在误配内嵌凭证时提取用户名/密码防误报自身域名。
+    if (providerId === "searxng") {
+      try {
+        const parsed = new URL(raw);
+        if (parsed.username) secrets.push(decodeURIComponent(parsed.username));
+        if (parsed.password) secrets.push(decodeURIComponent(parsed.password));
+      } catch {
+        // 非法地址不会被选中执行
+      }
+      continue;
+    }
+    secrets.push(raw);
+  }
+  return secrets;
 }
 
 async function main() {
   const targets = selectConfiguredLiveTargets(process.env);
   if (!targets.length) {
-    console.error("smoke:live SKIPPED NO_CREDENTIALS: configure at least one matching provider");
+    console.error("smoke:live FAIL NO_CREDENTIALS: configure at least one matching provider");
     process.exitCode = 1;
     return;
   }
-  const secrets = Object.values(keys).map(key => process.env[key]?.trim() ?? "");
+  const secrets = collectSecrets(process.env);
   for (const { kind, providerId } of targets) {
     const client = new Client({ name: "smoke-live", version: "1" });
-    const key = keys[providerId];
+    const envName = keys[providerId];
     try {
-      // 隔离各源凭证，不转发服务端诊断或 SDK 异常。
+      // 隔离各源凭证，不转发服务端 stderr 或 SDK 异常细节。
       await client.connect(new StdioClientTransport({
         command: process.execPath,
         args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
-        env: { [key]: process.env[key] ?? "" },
+        env: { [envName]: process.env[envName] ?? "" },
         stderr: "ignore",
       }));
       const result = await client.callTool({
@@ -125,18 +255,31 @@ async function main() {
             : { url: "https://example.com/", max_chars: 1000 }),
         },
       });
-      const first = Array.isArray(result.content) ? result.content[0] : null;
-      if (result.isError || !isRecord(first) || first.type !== "text" || typeof first.text !== "string") {
+      // 先分别对未转义的 content 文本及外层元数据做凭证检查，避免二次 JSON 转义误报合法 Bearer [REDACTED]。
+      const contents = Array.isArray(result.content) ? result.content : [];
+      assertNoCredentialLeak({ ...result, content: contents.map((item) => (isRecord(item) && typeof item.text === "string" ? { ...item, text: undefined } : item)) }, secrets);
+      const first = contents[0];
+      if (!isRecord(first) || first.type !== "text" || typeof first.text !== "string") {
         throw new Error("INVALID_TOOL_RESULT");
       }
-      checkSecrets(JSON.stringify(result), secrets);
-      validateLiveToolResponse(kind, providerId, JSON.parse(first.text), secrets);
+      let parsedPayload;
+      try {
+        parsedPayload = JSON.parse(first.text);
+      } catch {
+        assertNoCredentialLeak(first.text, secrets);
+        throw new Error("INVALID_TOOL_RESULT");
+      }
+      assertNoCredentialLeak(parsedPayload, secrets);
+      if (result.isError) {
+        throw new Error("INVALID_TOOL_RESULT");
+      }
+      validateLiveToolResponse(kind, providerId, parsedPayload, secrets);
       console.log(`${kind}/${providerId} PASS`);
     } catch {
       console.error(`${kind}/${providerId} FAIL`);
       process.exitCode = 1;
     } finally {
-      await client.close();
+      await client.close().catch(() => undefined);
     }
   }
 }
