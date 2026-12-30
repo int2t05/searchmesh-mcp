@@ -435,7 +435,7 @@ describe("callLlmReview", () => {
 
 describe("upsertPrComment", () => {
   it("creates a comment via POST when no marker bot comment exists", async () => {
-    const calls: Array<{ url: string; method: string }> = [];
+    const calls: { url: string; method: string }[] = [];
     const mockFetch: typeof fetch = (input, init) => {
       const url = requestUrl(input);
       const method = init?.method ?? "GET";
@@ -486,7 +486,7 @@ describe("upsertPrComment", () => {
   });
 
   it("updates an existing marker bot comment via PATCH across pages", async () => {
-    const calls: Array<{ url: string; method: string }> = [];
+    const calls: { url: string; method: string }[] = [];
     const page1 = Array.from({ length: 100 }, (_, i) => ({
       id: i + 1,
       body: "ordinary comment",

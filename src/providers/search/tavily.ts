@@ -50,13 +50,13 @@ const TAVILY_OPTIONS_SCHEMA = z
       .string()
       .trim()
       .regex(ISO_DATE_PATTERN)
-      .refine(isValidIsoDate, { message: "Expected valid YYYY-MM-DD date" })
+      .refine(isValidIsoDate, { error: "Expected valid YYYY-MM-DD date" })
       .optional(),
     end_date: z
       .string()
       .trim()
       .regex(ISO_DATE_PATTERN)
-      .refine(isValidIsoDate, { message: "Expected valid YYYY-MM-DD date" })
+      .refine(isValidIsoDate, { error: "Expected valid YYYY-MM-DD date" })
       .optional(),
     country: z.string().trim().min(2).max(64).optional(),
     auto_parameters: z.boolean().optional(),
@@ -96,11 +96,11 @@ function extractFollowUpQuestions(
 function extractImages(
   raw: unknown,
   secrets: readonly string[],
-): Array<string | Record<string, string>> | undefined {
+): (string | Record<string, string>)[] | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
-  const out: Array<string | Record<string, string>> = [];
+  const out: (string | Record<string, string>)[] = [];
   for (const entry of raw) {
     if (typeof entry === "string") {
       const url = parseHttpUrl(entry);
@@ -205,7 +205,7 @@ async function executeTavilySearch(
   }
 
   const items: ProviderSearchItem[] = [];
-  const itemExtras: Array<Record<string, unknown>> = [];
+  const itemExtras: Record<string, unknown>[] = [];
   const includeRawContent =
     options?.include_raw_content !== undefined && options.include_raw_content !== false;
   const includeFavicon = options?.include_favicon === true;

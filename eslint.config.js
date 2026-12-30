@@ -8,7 +8,7 @@ export default tseslint.config(
   js.configs.recommended,
   {
     files: ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.d.mts", "vitest.config.ts"],
-    extends: [...tseslint.configs.recommendedTypeChecked],
+    extends: [...tseslint.configs.strictTypeChecked, ...tseslint.configs.stylisticTypeChecked],
     languageOptions: {
       parserOptions: {
         project: "./tsconfig.eslint.json",

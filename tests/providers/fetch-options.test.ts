@@ -1,3 +1,4 @@
+import { required, type ParsedResult } from "../required.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ import { readJsonBody, readRequestUrl } from "./helpers.js";
 const PUBLIC_LOOKUP: DnsLookupFn = () =>
   Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
 
-const activeClosers: Array<() => Promise<void>> = [];
+const activeClosers: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
   while (activeClosers.length > 0) {
@@ -110,14 +111,14 @@ function readTextContent(result: unknown): string {
   return first.text;
 }
 
-function parseToolJson<T>(result: unknown): { payload: T; isError: boolean } {
+function parseToolJson(result: unknown): ParsedResult<unknown> {
   const isError =
     typeof result === "object" &&
     result !== null &&
     "isError" in result &&
     result.isError === true;
   return {
-    payload: JSON.parse(readTextContent(result)) as T,
+    payload: JSON.parse(readTextContent(result)) as unknown,
     isError,
   };
 }
@@ -205,7 +206,7 @@ describe("Firecrawl fetch options and extras", () => {
       "ftp://files.example.com/a",
       "https://example.com/dup",
       "https://example.com/dup",
-      ...Array.from({ length: 60 }, (_, idx) => `https://example.com/link-${idx}`),
+      ...Array.from({ length: 60 }, (_, idx) => `https://example.com/link-${String(idx)}`),
     ];
 
     let capturedBody: unknown;
@@ -220,7 +221,7 @@ describe("Firecrawl fetch options and extras", () => {
               html: `<div>${"h".repeat(4500)}</div>`,
               rawHtml: `<html>${"r".repeat(4500)}</html>`,
               links: manyLinks,
-              summary: `${"s".repeat(2500)}`,
+              summary: "s".repeat(2500),
               metadata: {
                 title: `${"t".repeat(485)}${secret}`,
                 sourceURL: "javascript:void(0)",
@@ -603,19 +604,19 @@ describe("MCP Server web_fetch provider_options contract", () => {
 
     const { tools } = await client.listTools();
     const webFetch = tools.find((tool) => tool.name === "web_fetch");
-    const fetchProps = webFetch?.inputSchema.properties as Record<string, Record<string, unknown>>;
+    const fetchProps = webFetch?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
     const providerOptionKeys = Object.keys(
-      (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown>) ?? {},
+      (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
     ).sort();
     expect(providerOptionKeys).toEqual(["firecrawl", "jina"]);
 
-    const statusRes = parseToolJson<{ providers: Array<Record<string, unknown>> }>(
+    const statusRes = parseToolJson(
       await client.callTool({ name: "providers_status", arguments: { kind: "fetch" } }),
-    );
+    ) as ParsedResult<{ providers: Record<string, unknown>[] }>;
     expect(statusRes.isError).toBe(false);
     const byId = new Map(statusRes.payload.providers.map((item) => [item["id"], item]));
 
-    const firecrawlCaps = byId.get("firecrawl")?.["capabilities"] as Record<string, unknown>;
+    const firecrawlCaps = byId.get("firecrawl")?.["capabilities"] as Record<string, unknown> | undefined;
     expect(firecrawlCaps?.["options"]).toEqual([
       "formats",
       "only_main_content",
@@ -629,7 +630,7 @@ describe("MCP Server web_fetch provider_options contract", () => {
       "remove_base64_images",
       "block_ads",
     ]);
-    const jinaCaps = byId.get("jina")?.["capabilities"] as Record<string, unknown>;
+    const jinaCaps = byId.get("jina")?.["capabilities"] as Record<string, unknown> | undefined;
     expect(jinaCaps?.["options"]).toEqual([
       "return_format",
       "engine",
@@ -644,9 +645,9 @@ describe("MCP Server web_fetch provider_options contract", () => {
       "no_cache",
       "timeout",
     ]);
-    expect("capabilities" in byId.get("deepseek")!).toBe(false);
+    expect("capabilities" in required(byId.get("deepseek"))).toBe(false);
 
-    const deepseekRejected = await client.callTool({
+    const deepseekRejected: unknown = await client.callTool({
       name: "web_fetch",
       arguments: {
         url: "https://example.com/ds",
@@ -694,7 +695,7 @@ describe("MCP Server web_fetch provider_options contract", () => {
       fetch: fetchStub,
     });
 
-    const res = parseToolJson<Record<string, unknown>>(
+    const res = parseToolJson(
       await client.callTool({
         name: "web_fetch",
         arguments: {
@@ -702,7 +703,7 @@ describe("MCP Server web_fetch provider_options contract", () => {
           provider_options: { jina: { engine: "direct" } },
         },
       }),
-    );
+    ) as ParsedResult<Record<string, unknown>>;
     expect(res.isError).toBe(false);
     expect(res.payload["used_providers"]).toEqual(["jina"]);
     expect(res.payload["provider_extras"]).toEqual({
@@ -714,10 +715,7 @@ describe("MCP Server web_fetch provider_options contract", () => {
     expect(JSON.stringify(res.payload)).not.toContain(jinaSecret);
     expect(JSON.stringify(res.payload)).not.toContain(fcSecret);
 
-    const freeMode = parseToolJson<{
-      used_providers: string[];
-      degraded: Array<{ provider: string; reason: string }>;
-    }>(
+    const freeMode = parseToolJson(
       await client.callTool({
         name: "web_fetch",
         arguments: {
@@ -726,7 +724,10 @@ describe("MCP Server web_fetch provider_options contract", () => {
           providers: ["deepseek"],
         },
       }),
-    );
+    ) as ParsedResult<{
+      used_providers: string[];
+      degraded: { provider: string; reason: string }[];
+    }>;
     expect(freeMode.isError).toBe(true);
     expect(freeMode.payload.used_providers).toEqual([]);
     expect(freeMode.payload.degraded).toEqual([{ provider: "deepseek", reason: "skipped_paid" }]);

@@ -1,3 +1,4 @@
+import { required } from "../required.js";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ProviderError } from "../../src/core/errors.js";
@@ -255,7 +256,7 @@ describe("SearchMesh", () => {
     // 连续 3 次失败触发 open（每次间隔超过 1s 窗口避免撞限流）
     for (let i = 0; i < 3; i += 1) {
       now = i * 2000;
-      await mesh.search({ query: `q-${i}`, maxResults: 5, mode: "fallback" });
+      await mesh.search({ query: `q-${String(i)}`, maxResults: 5, mode: "fallback" });
     }
     expect(exaCalls).toBe(3);
 
@@ -1463,7 +1464,7 @@ describe("SearchMesh", () => {
       })
       .strict();
 
-    const receivedTavilyOptions: Array<Record<string, unknown> | undefined> = [];
+    const receivedTavilyOptions: (Record<string, unknown> | undefined)[] = [];
     const callOrder: string[] = [];
 
     const registry = new ProviderRegistry();
@@ -1922,8 +1923,8 @@ describe("SearchMesh", () => {
 
     const ddgStatus = statuses.find((s) => s.id === "duckduckgo");
     const readabilityStatus = statuses.find((s) => s.id === "readability");
-    expect("capabilities" in ddgStatus!).toBe(false);
-    expect("capabilities" in readabilityStatus!).toBe(false);
+    expect("capabilities" in required(ddgStatus)).toBe(false);
+    expect("capabilities" in required(readabilityStatus)).toBe(false);
   });
 
   it("providerExtras.items 与过滤/截断后的 results URL 对齐，且不因丢弃项误触字节截断", async () => {

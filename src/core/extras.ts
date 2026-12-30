@@ -45,7 +45,7 @@ function canonicalizeValue(value: unknown): unknown {
 
 export function findForbiddenOptionKey(
   value: unknown,
-  seen = new WeakSet<object>(),
+  seen = new WeakSet(),
 ): string | undefined {
   if (typeof value !== "object" || value === null) {
     return undefined;
@@ -233,7 +233,7 @@ function dropLargestTopLevelKey(record: Record<string, unknown>): boolean {
   if (largestKey === undefined) {
     return false;
   }
-  delete record[largestKey];
+  Reflect.deleteProperty(record, largestKey);
   return true;
 }
 
@@ -246,7 +246,7 @@ export function sanitizeProviderExtras(
   const state: SanitizeState = {
     secrets,
     maxStringLength: Math.min(DEFAULT_MAX_EXTRAS_STRING_LENGTH, effectiveMaxBytes),
-    seen: new WeakSet<object>(),
+    seen: new WeakSet(),
     truncated: false,
   };
 

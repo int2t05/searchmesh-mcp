@@ -185,10 +185,10 @@ describe("createProxyFetch", () => {
     const proxyPort = await listen(proxyServer);
 
     const proxied = createProxyFetch({
-      httpProxy: `http://127.0.0.1:${proxyPort}`,
+      httpProxy: `http://127.0.0.1:${String(proxyPort)}`,
     });
     try {
-      const resStr = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-str`, {
+      const resStr = await proxied.fetch(`http://127.0.0.1:${String(targetPort)}/from-str`, {
         headers: new Headers({ "x-test": "str" }),
       });
       expect(await resStr.json()).toEqual({
@@ -197,13 +197,13 @@ describe("createProxyFetch", () => {
         header: "str",
       });
 
-      const resUrl = await proxied.fetch(new URL(`http://127.0.0.1:${targetPort}/from-url`));
+      const resUrl = await proxied.fetch(new URL(`http://127.0.0.1:${String(targetPort)}/from-url`));
       expect(await resUrl.json()).toEqual({
         path: "/from-url",
         method: "GET",
       });
 
-      const req = new Request(`http://127.0.0.1:${targetPort}/from-req`, {
+      const req = new Request(`http://127.0.0.1:${String(targetPort)}/from-req`, {
         method: "POST",
         headers: { "x-test": "req" },
         body: "payload",
@@ -216,7 +216,7 @@ describe("createProxyFetch", () => {
         body: "payload",
       });
 
-      const resBytes = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-bytes`, {
+      const resBytes = await proxied.fetch(`http://127.0.0.1:${String(targetPort)}/from-bytes`, {
         method: "POST",
         body: new TextEncoder().encode("typed-array"),
       });
@@ -226,7 +226,7 @@ describe("createProxyFetch", () => {
         body: "typed-array",
       });
 
-      const resString = await proxied.fetch(`http://127.0.0.1:${targetPort}/from-string`, {
+      const resString = await proxied.fetch(`http://127.0.0.1:${String(targetPort)}/from-string`, {
         method: "POST",
         body: "plain-text",
       });
@@ -242,16 +242,16 @@ describe("createProxyFetch", () => {
     }
 
     expect(proxyRequests.length).toBeGreaterThanOrEqual(1);
-    expect(proxyRequests.every((authority) => authority === `127.0.0.1:${targetPort}`)).toBe(true);
+    expect(proxyRequests.every((authority) => authority === `127.0.0.1:${String(targetPort)}`)).toBe(true);
     const proxyCountAfterProxied = proxyRequests.length;
     expect(targetHits).toBe(5);
 
     const bypassed = createProxyFetch({
-      httpProxy: `http://127.0.0.1:${proxyPort}`,
+      httpProxy: `http://127.0.0.1:${String(proxyPort)}`,
       noProxy: "127.0.0.0/8",
     });
     try {
-      const resDirect = await bypassed.fetch(`http://127.0.0.1:${targetPort}/direct`);
+      const resDirect = await bypassed.fetch(`http://127.0.0.1:${String(targetPort)}/direct`);
       expect(await resDirect.json()).toEqual({
         path: "/direct",
         method: "GET",
@@ -282,7 +282,7 @@ describe("createProxyFetch", () => {
       httpsProxy: "http://127.0.0.1:1",
     });
     try {
-      const res = await client.fetch(`http://127.0.0.1:${targetPort}/no-http-proxy`);
+      const res = await client.fetch(`http://127.0.0.1:${String(targetPort)}/no-http-proxy`);
       expect(await res.text()).toBe("ok");
       await expect(client.fetch("not-a-valid-url")).rejects.toThrow();
     } finally {
@@ -292,7 +292,7 @@ describe("createProxyFetch", () => {
   });
 
   it("保留 Blob/FormData 自动生成的 Content-Type，且不覆盖显式请求头", async () => {
-    const received: Array<{ path?: string; contentType?: string; body: string }> = [];
+    const received: { path?: string; contentType?: string; body: string }[] = [];
     const targetServer = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -320,24 +320,24 @@ describe("createProxyFetch", () => {
     try {
       const form = new FormData();
       form.append("field", "value-1");
-      await client.fetch(`http://127.0.0.1:${targetPort}/form`, {
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/form`, {
         method: "POST",
         body: form,
       });
 
-      await client.fetch(`http://127.0.0.1:${targetPort}/blob`, {
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/blob`, {
         method: "POST",
         body: new Blob(["blob-data"], { type: "text/custom" }),
       });
 
-      await client.fetch(`http://127.0.0.1:${targetPort}/explicit`, {
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/explicit`, {
         method: "POST",
         headers: { "Content-Type": "application/override" },
         body: new Blob(["override-data"], { type: "text/custom" }),
       });
 
       // 空 Blob 同样正常序列化且不丢失 Content-Type。
-      await client.fetch(`http://127.0.0.1:${targetPort}/empty-blob`, {
+      await client.fetch(`http://127.0.0.1:${String(targetPort)}/empty-blob`, {
         method: "POST",
         body: new Blob([], { type: "application/octet-stream" }),
       });
@@ -456,7 +456,7 @@ describe("createProxyFetch", () => {
     const proxyPort = await listen(proxyServer);
 
     const proxied = createProxyFetch({
-      httpsProxy: `http://127.0.0.1:${proxyPort}`,
+      httpsProxy: `http://127.0.0.1:${String(proxyPort)}`,
     });
     try {
       await expect(proxied.fetch("https://example.invalid:8443/tunnel")).rejects.toThrow();

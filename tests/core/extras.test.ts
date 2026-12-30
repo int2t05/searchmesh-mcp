@@ -1,3 +1,4 @@
+import { required } from "../required.js";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MAX_EXTRAS_STRING_LENGTH,
@@ -59,9 +60,9 @@ describe("extras helpers", () => {
       items: ["[REDACTED]", 42, true, null],
       empty: {},
     });
-    expect("missing" in sanitized!).toBe(false);
-    expect("nan" in sanitized!).toBe(false);
-    expect("fn" in sanitized!).toBe(false);
+    expect("missing" in required(sanitized)).toBe(false);
+    expect("nan" in required(sanitized)).toBe(false);
+    expect("fn" in required(sanitized)).toBe(false);
     expect(sanitized?.["cyclic"]).toEqual({ ok: "safe" });
     expect(JSON.stringify(sanitized)).not.toContain(secret);
     expect(JSON.stringify(sanitized)).not.toContain("abc-tok");
@@ -99,7 +100,7 @@ describe("extras helpers", () => {
     // 大量小键超出预算时应确定性丢弃最大顶层键直至满足上限
     const manyKeys: Record<string, unknown> = {};
     for (let i = 0; i < 40; i += 1) {
-      manyKeys[`k${i}`] = "v";
+      manyKeys[`k${String(i)}`] = "v";
     }
     const tightBudget = 120;
     const dropped = sanitizeProviderExtras(manyKeys, [], tightBudget);

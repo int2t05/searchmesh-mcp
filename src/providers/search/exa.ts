@@ -69,7 +69,7 @@ const EXA_OPTIONS_SCHEMA = z
       .string()
       .trim()
       .refine(isValidIsoDateOrDateTime, {
-        message: "Expected ISO date (YYYY-MM-DD) or ISO datetime",
+        error: "Expected ISO date (YYYY-MM-DD) or ISO datetime",
       })
       .optional(),
   })
@@ -122,11 +122,11 @@ function extractSnippet(item: Record<string, unknown>, highlights: readonly stri
 function extractGroundingCitations(
   raw: unknown,
   secrets: readonly string[],
-): Array<Record<string, string>> | undefined {
+): Record<string, string>[] | undefined {
   if (!Array.isArray(raw)) {
     return undefined;
   }
-  const citations: Array<Record<string, string>> = [];
+  const citations: Record<string, string>[] = [];
   for (const entry of raw) {
     if (!isPlainObject(entry)) {
       continue;
@@ -169,7 +169,7 @@ function extractExaOutput(
     output["content"] = content;
   }
   if (Array.isArray(raw["grounding"])) {
-    const grounding: Array<Record<string, unknown>> = [];
+    const grounding: Record<string, unknown>[] = [];
     for (const entry of raw["grounding"]) {
       if (!isPlainObject(entry)) {
         continue;
@@ -343,7 +343,7 @@ async function executeExaSearch(
   }
 
   const items: ProviderSearchItem[] = [];
-  const itemExtras: Array<Record<string, unknown>> = [];
+  const itemExtras: Record<string, unknown>[] = [];
   const includeText = options?.text === true;
 
   for (const rawItem of payload["results"]) {
