@@ -17,6 +17,12 @@ afterEach(() => {
 });
 
 describe("createTimeoutSignal", () => {
+  it("父信号取消原因为 null 时提供 AbortError", () => {
+    const child = createTimeoutSignal(AbortSignal.abort(null), 100);
+    expect(child.signal.reason).toMatchObject({ name: "AbortError" });
+    child.dispose();
+  });
+
   it("超时后触发 TimeoutError，dispose 后不再触发", () => {
     vi.useFakeTimers();
     const parent = new AbortController();
@@ -50,6 +56,26 @@ describe("createTimeoutSignal", () => {
 });
 
 describe("response limit readers", () => {
+  it.each(["10", "unknown"])("取消流失败仍报告超限，Content-Length 为 %s", async (length) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel() {
+        throw new Error("cancel failed");
+      },
+    });
+    const response = new Response(stream, { headers: { "content-length": length } });
+    await expect(readResponseBytesWithLimit(response, 5)).rejects.toMatchObject({
+      reason: "invalid_response",
+    });
+  });
+
+  it("无响应体时也拒绝超限声明", async () => {
+    const response = new Response(null, { headers: { "content-length": "10" } });
+    await expect(readResponseBytesWithLimit(response, 5)).rejects.toThrow("exceeds limit");
+  });
+
   it("Content-Length 超限时提前拒绝并取消流", async () => {
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({
@@ -189,6 +215,8 @@ describe("narrowing helpers", () => {
     expect(readNumber(obj, "score")).toBe(0.9);
     expect(readNumber(obj, "badScore")).toBeUndefined();
     expect(readStringArray(obj, "tags")).toEqual(["a", "b"]);
+    expect(readStringArray(obj, "title")).toBeUndefined();
+    expect(readStringArray({ tags: [] }, "tags")).toEqual([]);
     expect(readStringArray(obj, "mixedTags")).toBeUndefined();
   });
 });
