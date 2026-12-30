@@ -123,10 +123,12 @@ npm run check:audit
 
 ## 真实渠道冒烟验证（可选）
 
-`npm run verify` 默认不访问外网；本地完成构建后，可通过环境变量驱动 `dist/index.js` 的 MCP `stdio` 接口对 5 个支持扩展的渠道做低频冒烟（无需把密钥写入代码或命令参数）：
+本地执行 `npm run build` 后运行 `npm run smoke:live`，或在 Actions 手动触发 [Smoke live](.github/workflows/smoke-live.yml)（同名仓库 Secrets）。巡检可能消耗额度，不加入 `verify`、PR 门禁或定时任务。
 
-- Search（按需设置 `EXA_API_KEY`、`TAVILY_API_KEY`、`DEEPSEEK_API_KEY`）：分别调用 `web_search` 并传入 `providers: ["exa"]` / `["tavily"]` / `["deepseek"]`（建议 `max_results: 1`），确认 `used_providers`、`results` 与按需返回的 `provider_extras.<id>`。
-- Fetch（`FIRECRAWL_API_KEY` 启用 `firecrawl`；`jina` 支持免 Key 低频调用或设置 `JINA_API_KEY`）：分别调用 `web_fetch` 并传入 `providers: ["firecrawl"]` / `["jina"]`，确认主正文契约与元数据/格式扩展字段，且输出不含任何凭证。
+- Search 读取 `EXA_API_KEY`、`TAVILY_API_KEY`、`BRAVE_API_KEY`、`DEEPSEEK_API_KEY`、`SEARXNG_BASE_URL`，每源请求 1 条结果。
+- Fetch 读取 `FIRECRAWL_API_KEY`、`JINA_API_KEY`、`DEEPSEEK_API_KEY`，每源抓取 `https://example.com/`，正文上限 1000 字符。
+
+仅调用已配置的渠道。可用 `SMOKE_LIVE_PROVIDERS` 按逗号分隔的 ID 缩小范围（如 `exa,jina`，`deepseek` 会检查两个工具）。通过 `dist/index.js` 的 MCP stdio 校验来源、结果、扩展和凭证泄漏，仅打印各源 PASS/FAIL。任一失败或无匹配配置（`NO_CREDENTIALS`）均退出 1。
 
 ## 协作文档
 
