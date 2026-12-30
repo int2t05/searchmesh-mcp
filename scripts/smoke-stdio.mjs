@@ -118,7 +118,7 @@ function startLocalSmokeServer(tls) {
 
   const server = tls ? https.createServer(tls) : http.createServer();
   server.on("request", (req, res) => {
-    const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${serverPort}`);
+    const reqUrl = new URL(req.url ?? "/", `${tls ? "https" : "http"}://127.0.0.1:${serverPort}`);
 
     if (reqUrl.pathname === "/search") {
       const query = reqUrl.searchParams.get("q") ?? "";
@@ -171,7 +171,7 @@ function startLocalSmokeServer(tls) {
     if (reqUrl.pathname === "/bad-gzip" || reqUrl.pathname === "/bad-br") {
       const encoding = reqUrl.pathname === "/bad-br" ? "br" : "gzip";
       res.writeHead(200, { "content-type": "text/plain", "content-encoding": encoding });
-      res.end(`not-valid-gzip ${FAKE_SECRET}`);
+      res.end(`not-valid-${encoding} ${FAKE_SECRET}`);
       return;
     }
 
@@ -445,7 +445,9 @@ function startLocalProxyServer(localPort, httpsPort) {
       return;
     }
 
-    const upstreamSocket = net.connect(parsed.port === 443 ? httpsPort : localPort, "127.0.0.1");
+    const upstreamPort =
+      parsed.host === PUBLIC_SMOKE_HOST && parsed.port === 443 ? httpsPort : localPort;
+    const upstreamSocket = net.connect(upstreamPort, "127.0.0.1");
     activeSockets.add(upstreamSocket);
     upstreamSocket.once("close", () => activeSockets.delete(upstreamSocket));
     upstreamSocket.setTimeout(5000, () => {
@@ -557,7 +559,7 @@ async function runProxyStdioSmoke(localServer) {
     writeFileSync(certPath, tls.cert);
     const secureServer = await startLocalSmokeServer(tls);
     try {
-      await runProxyCases(localServer, secureServer.port, certPath);
+      await runProxyCases(localServer, secureServer, certPath);
     } finally {
       await secureServer.close();
     }
@@ -566,7 +568,8 @@ async function runProxyStdioSmoke(localServer) {
   }
 }
 
-async function runProxyCases(localServer, httpsPort, certPath) {
+async function runProxyCases(localServer, secureServer, certPath) {
+  const httpsPort = secureServer.port;
   const proxyServer = await startLocalProxyServer(localServer.port, httpsPort);
   try {
     await withStdioClient(
@@ -680,6 +683,7 @@ async function runProxyCases(localServer, httpsPort, certPath) {
     ]) {
       proxyServer.resetTargets();
       localServer.resetArticleHits();
+      secureServer.resetArticleHits();
       await withStdioClient(
         DIST_ENTRY,
         { ...envOverrides, HTTPS_PROXY: proxyServer.proxyUrl },
@@ -688,6 +692,7 @@ async function runProxyCases(localServer, httpsPort, certPath) {
             `${localServer.baseUrl}/article`,
             "http://169.254.169.254/latest/meta-data",
             "https://127.0.0.1/article",
+            `https://127.0.0.1:${httpsPort}/article`,
             "https://169.254.169.254/latest/meta-data",
           ];
           for (const url of blockedUrls) {
@@ -714,6 +719,7 @@ async function runProxyCases(localServer, httpsPort, certPath) {
         `SSRF-blocked URLs must not touch proxy (${JSON.stringify(envOverrides)}), got targets=${JSON.stringify(proxyServer.getTargets())}`,
       );
       assert.equal(localServer.getArticleHits(), 0, "SSRF-blocked loopback fetch must not hit localServer");
+      assert.equal(secureServer.getArticleHits(), 0, "SSRF-blocked HTTPS loopback fetch must not hit secureServer");
     }
   } finally {
     await proxyServer.close();
@@ -727,6 +733,7 @@ async function runLocalHttpSmoke(localServer) {
   await withStdioClient(
     DIST_ENTRY,
     {
+      EXA_API_KEY: FAKE_SECRET,
       SEARXNG_BASE_URL: baseUrl,
       SEARCHMESH_SEARCH_ORDER: "searxng",
     },
@@ -753,6 +760,7 @@ async function runLocalHttpSmoke(localServer) {
       assert.deepEqual(invalid.results, []);
       assert.equal(invalid.degraded[0]?.provider, "searxng");
       assert.equal(invalid.degraded[0]?.reason, "invalid_response");
+      assert.match(invalid.degraded[0]?.detail ?? "", /Invalid JSON response:/);
 
       const emptyResult = await client.callTool({
         name: "web_search",
