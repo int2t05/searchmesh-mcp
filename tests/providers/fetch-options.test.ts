@@ -155,6 +155,10 @@ describe("Firecrawl fetch options and extras", () => {
             success: true,
             data: {
               markdown: "# Clean Body",
+              json: { name: "skip" },
+              branding: { colors: { primary: "red" } },
+              images: ["https://example.com/icon"],
+              linksWithText: [{ url: "https://example.com/skip", text: "skip" }],
               html: "<h1>Should not leak</h1>",
               rawHtml: "<html>ignored</html>",
               links: ["https://example.com/ignored"],
@@ -196,7 +200,41 @@ describe("Firecrawl fetch options and extras", () => {
     });
   });
 
-  it("完整映射 11 项选项到 camelCase，保证 formats 含 markdown，并过滤截断 extras", async () => {
+  it("显式请求结构化格式，去除非白名单字段、危险键和凭证", async () => {
+    const secret = "fc-structured-secret";
+    const schema = { type: "object", properties: { name: { type: "string" } } };
+    const json = { prompt: "Extract name", schema };
+    const url = "https://example.com/s";
+    const result = await getProvider("firecrawl").fetch({
+      url, format: "markdown", maxChars: 1000,
+      options: {
+        formats: ["links"], timeout: 60_000, json,
+        branding: true, images: true, links_with_text: true,
+      },
+    }, createContext((_input, init) => {
+      expect(readJsonBody(init)).toEqual({
+        url, timeout: 60_000,
+        formats: [
+          "markdown", { type: "links", includeText: true },
+          { type: "json", ...json }, "branding", "images",
+        ],
+      });
+      return Promise.resolve(Response.json({ success: true, data: {
+        markdown: "ok",
+        json: { names: [secret, 2, null, true], [secret]: "hidden", constructor: "hidden" },
+        branding: { colors: { primary: "#fff" }, logo: "ignored", debug: "hidden" },
+        images: ["data:bad", url, url], links: [url],
+        linksWithText: [{ url, text: secret, other: "hidden" }, { url: "ftp://bad", text: "x" }],
+      } }));
+    }, { firecrawlApiKey: secret }));
+    expect(result.extras).toEqual({
+      json: { names: ["[REDACTED]", 2, null, true] },
+      branding: { colors: { primary: "#fff" } },
+      links: [url], links_with_text: [{ url, text: "[REDACTED]" }], images: [url],
+    });
+  });
+
+  it("映射常规选项到 camelCase，保证 formats 含 markdown，并过滤截断 extras", async () => {
     const provider = getProvider("firecrawl");
     const secret = "fc-boundary-secret-999";
     const manyLinks = [
@@ -218,8 +256,8 @@ describe("Firecrawl fetch options and extras", () => {
             success: true,
             data: {
               markdown: "# Main",
-              html: `<div>${"h".repeat(4500)}</div>`,
-              rawHtml: `<html>${"r".repeat(4500)}</html>`,
+              html: `<div>${"h".repeat(34000)}</div>`,
+              rawHtml: `<html>${"r".repeat(34000)}</html>`,
               links: manyLinks,
               summary: "s".repeat(2500),
               metadata: {
@@ -285,9 +323,9 @@ describe("Firecrawl fetch options and extras", () => {
     expect(metadata["title"]).toContain("[REDACTED]");
 
     expect(typeof extras["html"]).toBe("string");
-    expect((extras["html"] as string).length).toBe(4000);
+    expect((extras["html"] as string).length).toBe(32_000);
     expect(typeof extras["raw_html"]).toBe("string");
-    expect((extras["raw_html"] as string).length).toBe(4000);
+    expect((extras["raw_html"] as string).length).toBe(32_000);
     expect(typeof extras["summary"]).toBe("string");
     expect((extras["summary"] as string).length).toBe(2000);
 
@@ -305,6 +343,13 @@ describe("Firecrawl fetch options and extras", () => {
     expect(schema).toBeDefined();
     expect(schema?.safeParse({ formats: ["screenshot"] }).success).toBe(false);
     expect(schema?.safeParse({ formats: ["json"] }).success).toBe(false);
+    for (const invalid of [
+      { timeout: 999 }, { timeout: 120_001 }, { headers: {} }, { branding: "yes" },
+      { wait_for: 6000, timeout: 10_000 }, { json: { extra: 1 } },
+      { json: { schema: [] } }, { json: { schema: { nested: { prototype: 1 } } } },
+      { json: { schema: { text: "汉".repeat(3000) } } },
+      { json: { schema: { nested: [[[[[{}]]]]] } } },
+    ]) expect(schema?.safeParse(invalid).success).toBe(false);
     expect(schema?.safeParse({ actions: [] }).success).toBe(false);
     expect(schema?.safeParse({ unknown_flag: true }).success).toBe(false);
     expect(schema?.safeParse({ wait_for: 30_001 }).success).toBe(false);
@@ -386,7 +431,7 @@ describe("Jina fetch options and extras", () => {
     });
   });
 
-  it("完整映射 12 项选项为请求头，false 布尔项不发送且支持 with_links_summary all", async () => {
+  it("映射 Jina 选项为请求头，false 布尔项不发送且支持 with_links_summary all", async () => {
     const provider = getProvider("jina");
     let capturedHeaders = new Headers();
     const fetchStub = vi.fn<FetchLike>((_input, init) => {
@@ -414,6 +459,10 @@ describe("Jina fetch options and extras", () => {
           cache_tolerance: 600,
           no_cache: true,
           timeout: 30,
+          token_budget: 800,
+          proxy_country: "US",
+          with_iframe: true,
+          with_shadow_dom: true,
         },
       },
       createContext(fetchStub, { jinaApiKey: "jina-k" }),
@@ -431,6 +480,10 @@ describe("Jina fetch options and extras", () => {
     expect(capturedHeaders.get("x-cache-tolerance")).toBe("600");
     expect(capturedHeaders.get("x-no-cache")).toBe("true");
     expect(capturedHeaders.get("x-timeout")).toBe("30");
+    expect(capturedHeaders.get("x-token-budget")).toBe("800");
+    expect(capturedHeaders.get("x-proxy")).toBe("US");
+    expect(capturedHeaders.get("x-with-iframe")).toBe("true");
+    expect(capturedHeaders.get("x-with-shadow-dom")).toBe("true");
 
     await provider.fetch(
       {
@@ -442,6 +495,8 @@ describe("Jina fetch options and extras", () => {
           with_images_summary: false,
           with_generated_alt: false,
           no_cache: false,
+          with_iframe: false,
+          with_shadow_dom: false,
         },
       },
       createContext(fetchStub),
@@ -449,7 +504,9 @@ describe("Jina fetch options and extras", () => {
     expect(capturedHeaders.get("x-with-links-summary")).toBeNull();
     expect(capturedHeaders.get("x-with-images-summary")).toBeNull();
     expect(capturedHeaders.get("x-with-generated-alt")).toBeNull();
-    expect(capturedHeaders.get("x-no-cache")).toBeNull();
+    for (const key of ["x-no-cache", "x-token-budget", "x-proxy", "x-with-iframe", "x-with-shadow-dom"]) {
+      expect(capturedHeaders.get(key)).toBeNull();
+    }
 
     await provider.fetch(
       {
@@ -465,7 +522,7 @@ describe("Jina fetch options and extras", () => {
 
   it("return_format 为 html 时避免被 markdownToPlainText 破坏，并输出截断后的 extras.html", async () => {
     const provider = getProvider("jina");
-    const htmlBody = `<article class="my_var_name"><h1>Title</h1><p>Keep _raw_ html ${"x".repeat(4500)}</p></article>`;
+    const htmlBody = `<article class="my_var_name"><h1>Title</h1><p>Keep _raw_ html ${"x".repeat(34000)}</p></article>`;
 
     const fromHtmlOnly = await provider.fetch(
       {
@@ -480,7 +537,7 @@ describe("Jina fetch options and extras", () => {
     );
     expect(fromHtmlOnly.content).toContain('class="my_var_name"');
     expect(fromHtmlOnly.content).toContain("_raw_");
-    expect((fromHtmlOnly.extras?.["html"] as string).length).toBe(4000);
+    expect((fromHtmlOnly.extras?.["html"] as string).length).toBe(32_000);
 
     const fromContentOnly = await provider.fetch(
       {
@@ -584,6 +641,11 @@ describe("Jina fetch options and extras", () => {
     expect(schema).toBeDefined();
     expect(schema?.safeParse({ return_format: "screenshot" }).success).toBe(false);
     expect(schema?.safeParse({ return_format: "pageshot" }).success).toBe(false);
+    for (const invalid of [
+      { token_budget: 0 }, { token_budget: 1.2 }, { proxy_country: "US\n" },
+      { proxy_country: "usa" }, { proxy_country: "ab\0" }, { with_iframe: "false" },
+      { "X-Set-Cookie": "key" }, { "X-Proxy-Url": "custom" }, { headers: {} },
+    ]) expect(schema?.safeParse(invalid).success).toBe(false);
     expect(schema?.safeParse({ extra_key: "x" }).success).toBe(false);
     expect(schema?.safeParse({ target_selector: "div\r\nX-Evil: 1" }).success).toBe(false);
     expect(schema?.safeParse({ remove_selector: "\n.ad" }).success).toBe(false);
@@ -592,7 +654,73 @@ describe("Jina fetch options and extras", () => {
   });
 });
 
+describe("Fetch 请求预算", () => {
+  it("仅为显式 HTML 提高额度，慢模式按上游单位换算超时", () => {
+    const policy = (id: string, options: Record<string, unknown>) =>
+      getProvider(id).resolvePolicy?.(
+        { url: "https://example.com", format: "text", maxChars: 1000, options },
+        createConfig(),
+      );
+    expect(policy("jina", {})).toEqual({});
+    expect(policy("jina", { timeout: 1 })).toEqual({ timeoutMs: 1000 });
+    expect(policy("jina", { timeout: 180, return_format: "html" })).toEqual({
+      timeoutMs: 120_000, maxExtrasBytes: 65_536,
+    });
+    expect(policy("firecrawl", {})).toEqual({});
+    expect(policy("firecrawl", { wait_for: 30_000 })).toEqual({ timeoutMs: 45_000 });
+    expect(policy("firecrawl", { timeout: 80_000, formats: ["rawHtml"] })).toEqual({
+      timeoutMs: 80_000, maxExtrasBytes: 65_536,
+    });
+    expect(policy("firecrawl", { formats: ["html"] })).toEqual({ maxExtrasBytes: 65_536 });
+  });
+
+  it("MCP 输出保留超过 16 KiB 的 HTML，按实际 UTF-8 字节封顶", async () => {
+    const { client } = await connectTestClient({
+      env: { FIRECRAWL_API_KEY: "fc-secret-budget" },
+      fetch: () => Promise.resolve(Response.json({
+        success: true,
+        data: { markdown: "body", html: "汉".repeat(32_000) },
+      })),
+    });
+    const result = parseToolJson(await client.callTool({
+      name: "web_fetch",
+      arguments: {
+        url: "https://example.com",
+        provider_options: { firecrawl: { formats: ["html"] } },
+      },
+    })) as ParsedResult<{ provider_extras: { firecrawl: { html: string } } }>;
+    const extras = result.payload.provider_extras.firecrawl;
+    expect(extras.html.length).toBeGreaterThan(5500);
+    expect(Buffer.byteLength(JSON.stringify(extras))).toBeLessThanOrEqual(65_536);
+    expect(extras).toMatchObject({ extras_truncated: true });
+  });
+});
+
 describe("MCP Server web_fetch provider_options contract", () => {
+  it("readability 无选项也返回已解析的元数据，先脱敏再截断", async () => {
+    const secret = "fc-author-secret";
+    const { client } = await connectTestClient({
+      env: { FIRECRAWL_API_KEY: secret },
+      fetch: () => Promise.resolve(new Response(`<html lang="en"><head>
+        <meta name="author" content="Ann">
+        <meta property="og:site_name" content="Site">
+        <meta property="article:published_time" content="2026-01-01">
+        <meta name="description" content="${"a".repeat(487)}${secret} end">
+        </head><body><article><p>story</p></article></body></html>`,
+        { headers: { "content-type": "text/html" } })),
+    });
+    const result = parseToolJson(await client.callTool({
+      name: "web_fetch",
+      arguments: { url: "https://example.com", providers: ["readability"] },
+    })) as ParsedResult<Record<string, unknown>>;
+    expect(result.payload["provider_extras"]).toEqual({
+      readability: {
+        byline: "Ann", site_name: "Site", published_time: "2026-01-01", lang: "en",
+        excerpt: `${"a".repeat(487)}[REDACTED]...`,
+      },
+    });
+  });
+
   it("tools/list 与 providers_status 暴露 firecrawl/jina 能力且保持 deepseek fetch 极简", async () => {
     const { client } = await connectTestClient({
       env: {
@@ -609,6 +737,12 @@ describe("MCP Server web_fetch provider_options contract", () => {
       (fetchProps?.["provider_options"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
     ).sort();
     expect(providerOptionKeys).toEqual(["firecrawl", "jina"]);
+    expect(fetchProps?.["provider_options"]).toMatchObject({
+      properties: {
+        firecrawl: { properties: { json: { properties: { schema: { type: "object" } } } } },
+        jina: { properties: { with_iframe: { type: "boolean" } } },
+      },
+    });
 
     const statusRes = parseToolJson(
       await client.callTool({ name: "providers_status", arguments: { kind: "fetch" } }),
@@ -629,6 +763,11 @@ describe("MCP Server web_fetch provider_options contract", () => {
       "location",
       "remove_base64_images",
       "block_ads",
+      "timeout",
+      "json",
+      "branding",
+      "links_with_text",
+      "images",
     ]);
     const jinaCaps = byId.get("jina")?.["capabilities"] as Record<string, unknown> | undefined;
     expect(jinaCaps?.["options"]).toEqual([
@@ -644,6 +783,10 @@ describe("MCP Server web_fetch provider_options contract", () => {
       "cache_tolerance",
       "no_cache",
       "timeout",
+      "token_budget",
+      "proxy_country",
+      "with_iframe",
+      "with_shadow_dom",
     ]);
     expect("capabilities" in required(byId.get("deepseek"))).toBe(false);
 

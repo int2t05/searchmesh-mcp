@@ -207,9 +207,18 @@ describe("MCP Server", () => {
         "location",
         "remove_base64_images",
         "block_ads",
+        "timeout",
+        "json",
+        "branding",
+        "links_with_text",
+        "images",
       ],
-      extras: ["metadata", "html", "raw_html", "links", "summary"],
+      extras: ["metadata", "html", "raw_html", "links", "summary", "json", "branding", "links_with_text", "images"],
       defaults: ["formats:markdown", "metadata"],
+    });
+    expect(byKey("fetch", "readability")?.["capabilities"]).toEqual({
+      extras: ["byline", "site_name", "excerpt", "lang", "published_time"],
+      defaults: ["metadata"],
     });
     expect(byKey("fetch", "jina")?.["capabilities"]).toEqual({
       options: [
@@ -225,6 +234,10 @@ describe("MCP Server", () => {
         "cache_tolerance",
         "no_cache",
         "timeout",
+        "token_budget",
+        "proxy_country",
+        "with_iframe",
+        "with_shadow_dom",
       ],
       extras: ["description", "published_time", "usage", "html"],
       defaults: ["metadata"],
@@ -235,7 +248,6 @@ describe("MCP Server", () => {
       ["search", "searxng"],
       ["search", "duckduckgo"],
       ["fetch", "deepseek"],
-      ["fetch", "readability"],
     ] as const) {
       const entry = byKey(kind, id);
       expect(entry).toBeDefined();

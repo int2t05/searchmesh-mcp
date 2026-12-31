@@ -11,7 +11,9 @@ import {
   readString,
 } from "../../core/http.js";
 import { DEFAULT_USER_AGENT } from "../../core/meta.js";
+import { MAX_PROVIDER_EXTRAS_BYTES, MAX_PROVIDER_TIMEOUT_MS } from "../../core/types.js";
 import type {
+  ProviderPolicy,
   FetchProvider,
   ProviderCapabilities,
   ProviderContext,
@@ -57,6 +59,10 @@ const JINA_FETCH_OPTIONS_SCHEMA = z
     cache_tolerance: z.number().int().min(0).max(86_400).optional(),
     no_cache: z.boolean().optional(),
     timeout: z.number().int().min(1).max(180).optional(),
+    token_budget: z.number().int().positive().optional(),
+    proxy_country: z.string().regex(/^(?:auto|none|[a-zA-Z]{2})$/).optional(),
+    with_iframe: z.boolean().optional(),
+    with_shadow_dom: z.boolean().optional(),
   })
   .strict();
 
@@ -98,6 +104,11 @@ function applyOptionHeaders(headers: Record<string, string>, opts: JinaFetchOpti
   if (opts.no_cache === true) {
     headers["X-No-Cache"] = "true";
   }
+  if (opts.token_budget !== undefined) headers["X-Token-Budget"] = String(opts.token_budget);
+  if (opts.proxy_country !== undefined) headers["X-Proxy"] = opts.proxy_country;
+  // 上游把非空字符串（包括 "false"）视为启用。
+  if (opts.with_iframe) headers["X-With-Iframe"] = "true";
+  if (opts.with_shadow_dom) headers["X-With-Shadow-Dom"] = "true";
   if (opts.timeout !== undefined) {
     headers["X-Timeout"] = String(opts.timeout);
   }
@@ -156,6 +167,16 @@ export class JinaFetchProvider implements FetchProvider {
 
   isConfigured(_config: SearchMeshConfig): boolean {
     return true;
+  }
+
+  resolvePolicy(input: ProviderFetchInput): ProviderPolicy {
+    const opts = JINA_FETCH_OPTIONS_SCHEMA.parse(input.options ?? {});
+    return {
+      ...(opts.timeout !== undefined && {
+        timeoutMs: Math.min(opts.timeout * 1000, MAX_PROVIDER_TIMEOUT_MS),
+      }),
+      ...(opts.return_format === "html" && { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES }),
+    };
   }
 
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {

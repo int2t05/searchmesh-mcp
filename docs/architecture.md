@@ -62,10 +62,15 @@ Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段�
 
 | 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
 | --- | --- | --- | --- |
-| Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`（`markdown` / `html` / `rawHtml` / `links` / `summary`）、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`（`0–30000`）、`max_age`、`mobile`、`proxy`（`basic` / `enhanced` / `auto`）、`location`（`country`、`languages`）、`remove_base64_images`、`block_ads` | `metadata`（`title`、`description`、`language`、`source_url`、`status_code`、`og_title`、`og_description`、`error`）；`html`、`raw_html`、`links`、`summary` 仅在 `formats` 显式请求时返回 |
-| Fetch · `jina` | `metadata` | `return_format`（`markdown` / `text` / `html`）、`engine`（`direct` / `browser` / `cf-browser-rendering` / `readerlm-v2`）、`target_selector`、`remove_selector`、`wait_for_selector`（均拒 CR/LF/NUL）、`with_links_summary`（`boolean \| "all"`）、`with_images_summary`、`with_generated_alt`、`retain_images`（`all` / `none` / `alt`）、`cache_tolerance`（`0–86400`）、`no_cache`、`timeout`（`1–180`） | `description`、`published_time`、`usage`（`tokens`）；`html` 仅在 `return_format: "html"` 时返回 |
+| Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`（`markdown` / `html` / `rawHtml` / `links` / `summary`）、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`（`0–30000`）、`max_age`、`mobile`、`proxy`（`basic` / `enhanced` / `auto`）、`location`（`country`、`languages`）、`remove_base64_images`、`block_ads`、`timeout`、`json`、`branding`、`links_with_text`、`images` | `metadata`（`title`、`description`、`language`、`source_url`、`status_code`、`og_title`、`og_description`、`error`）；`html`、`raw_html`、`links`、`summary`，另按同名选项返回 `json`、`branding`、`links_with_text`、`images` |
+| Fetch · `jina` | `metadata` | `return_format`（`markdown` / `text` / `html`）、`engine`（`direct` / `browser` / `cf-browser-rendering` / `readerlm-v2`）、`target_selector`、`remove_selector`、`wait_for_selector`（均拒 CR/LF/NUL）、`with_links_summary`（`boolean \| "all"`）、`with_images_summary`、`with_generated_alt`、`retain_images`（`all` / `none` / `alt`）、`cache_tolerance`（`0–86400`）、`no_cache`、`token_budget`、`proxy_country`、`with_iframe`、`with_shadow_dom`、`timeout`（`1–180`） | `description`、`published_time`、`usage`（`tokens`）；`html` 仅在 `return_format: "html"` 时返回 |
+| Fetch · `readability` | `metadata` | 无 | HTML 解析可得的 `byline`、`site_name`、`excerpt`、`lang`、`published_time` |
 
-Fetch 中的 `readability` 与 `deepseek`（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
+Firecrawl 的 `timeout` 为 1000–120000 毫秒，显式设置时 `wait_for` 不得超过它的一半。正值 `wait_for` 为本地超时额外预留 15 秒渲染时间。`json` 接受可选 `prompt`（1–4000 字符）与受限 `schema`，会请求上游结构化抽取。`branding`、`images` 与 `links_with_text` 为布尔开关，后者启用 `links.includeText`。结构化结果每项最多 6 层、256 个节点，品牌只取配色、字体、排版、间距与组件。图片和链接各限 50 项 HTTP(S) URL。
+
+Jina 的 `token_budget` 为正整数，`proxy_country` 限两位英文字母、`auto` 或 `none`，使用 `X-Proxy`。`with_iframe` 和 `with_shadow_dom` 仅在为真时发送。`timeout` 按秒传给上游，本地提示最多 120 秒。两渠道仅显式请求 HTML（含 Firecrawl `rawHtml`）时启用 64 KiB 预算，每个 HTML 字段最多 32000 字符。
+
+Fetch 中的 `deepseek`（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
 
 ## 模块与窄接口（Seam）
 
