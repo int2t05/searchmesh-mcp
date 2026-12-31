@@ -12,7 +12,7 @@ import { EXCLUDED_EXACT_PATHS } from "./excluded-paths.mjs";
 
 export { EXCLUDED_EXACT_PATHS };
 export const REVIEW_COMMENT_MARKER = "<!-- searchmesh-ci-llm-review -->";
-export const DEFAULT_MAX_DIFF_CHARS = 60000;
+export const DEFAULT_MAX_DIFF_CHARS = 1000000;
 export const DEFAULT_TIMEOUT_MS = 120000;
 const DEFAULT_GITHUB_TIMEOUT_MS = 30000;
 // 预留充足输出预算以防 reasoning 模型耗尽 max_tokens 导致正文截断；若模型/网关上限更低，需通过 LLM_REVIEW_MAX_TOKENS 显式下调。
