@@ -15,3 +15,4 @@
 - [0003 — 隔离式出站代理与直连连接期 DNS 固定](0003-isolated-proxy-and-direct-dns-pinning.md)
 - [0004 — 命名空间化强类型 Provider 扩展与默认平衡档](0004-provider-options-and-extras-namespace.md)
 - [0005 — 5 域单向依赖与 SearchMesh 注入式深模块边界](0005-five-domain-boundaries-and-deep-mesh.md)
+- [0006 — 最严静态检查、分层测试门禁与发布保护边界](0006-strict-static-gates-and-layered-testing.md)
