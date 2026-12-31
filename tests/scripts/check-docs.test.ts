@@ -90,19 +90,22 @@ describe("checkNoTestSkips (AST)", () => {
 
   it("detects skip/todo/only properties inside test option objects", () => {
     const bad = [
-      'it("x", { skip: true }, () => {});',
-      'test("x", { ["todo"]: true }, () => {});',
-      'describe("s", ({ only: true }) as { only: boolean }, () => {});',
-      'it.only("x", { skip: true }, () => {});',
-      'it.each([1])("x", { skip: true }, () => {});',
-      'test.concurrent("x", { todo: true }, () => {});',
-      'it.call(it, "x", { skip: true }, () => {});',
-      'test.apply(test, ["x", { todo: true }, () => {}]);',
-      'it.each([1]).bind(null)("x", { only: true }, () => {});',
+      { code: 'it("x", { skip: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'test("x", { ["todo"]: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'describe("s", ({ only: true }) as { only: boolean }, () => {});', tag: /\[no-test-only\]/ },
+      { code: 'it.only("x", { skip: true }, () => {});', tag: /\[no-test-only\]/ },
+      { code: 'it.each([1])("x", { skip: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'test.concurrent("x", { todo: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'it.call(it, "x", { skip: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'test.apply(test, ["x", { todo: true }, () => {}]);', tag: /\[no-test-skip\]/ },
+      { code: 'it.each([1]).bind(null)("x", { only: true }, () => {});', tag: /\[no-test-only\]/ },
+      { code: 'it.bind.call(it, null)("x", { skip: true }, () => {});', tag: /\[no-test-skip\]/ },
+      { code: 'it.each.bind(it)([1])("x", { only: true }, () => {});', tag: /\[no-test-only\]/ },
     ];
-    for (const code of bad) {
+    for (const { code, tag } of bad) {
       const errors = checkNoTestSkips("tests/opts.test.ts", code);
       expect(errors.length, `expected option violation for ${code}`).toBeGreaterThanOrEqual(1);
+      expect(errors.join("\n"), `expected ${String(tag)} for ${code}`).toMatch(tag);
     }
   });
 
@@ -113,6 +116,8 @@ describe("checkNoTestSkips (AST)", () => {
       'const s = "test.todo()";',
       "const t = `it.only()`;",
       'it.each([1, 2])("ok %i", () => {});',
+      'it.apply({ skip: true }, ["x", () => {}]);',
+      'obj.call(obj, "x", { skip: true }, () => {});',
       'sanitizeProviderExtras({ only: undefined }, ["secret"]);',
       'obj.skip("not a test");',
       'obj.skipIf(cond)("not a test");',
@@ -180,7 +185,7 @@ describe("doc/impl extractors", () => {
   it("checks smoke-live constants and allowed extras against extras.ts and architecture.md", () => {
     const extrasSrc = "export const DEFAULT_MAX_PROVIDER_EXTRAS_BYTES = 16_384;";
     const okSmokeSrc = [
-      'const EXTRAS_ALLOWED = new Set(["search:exa", "fetch:jina"]);',
+      'const EXTRAS_ALLOWED = new Set(["search:exa", "fetch:my-engine"]);',
       "const MAX_PROVIDER_EXTRAS_BYTES = 16_384;",
     ].join("\n");
     const archDoc = [
@@ -188,8 +193,9 @@ describe("doc/impl extractors", () => {
       "",
       "| 能力 / **Provider** | 默认平衡档 | `provider_options.<id>` | `provider_extras.<id>` |",
       "| --- | --- | --- | --- |",
-      "| Search · `exa` | a | b | c |",
-      "| Fetch · `jina` | a | b | c |",
+      "| Search · `exa` | a | b | `request_id` |",
+      "| Search · `opts-only` | a | b | — |",
+      "| Fetch · `my-engine` | a | b | `metadata` |",
       "",
       "## 下一节",
     ].join("\n");
@@ -198,12 +204,36 @@ describe("doc/impl extractors", () => {
 
     const driftBytes = okSmokeSrc.replace("16_384", "8_192");
     expect(checkSmokeLiveSync(extrasSrc, driftBytes, archDoc).join("\n")).toMatch(
-      /MAX_PROVIDER_EXTRAS_BYTES/,
+      /\[smoke-live-sync\].*MAX_PROVIDER_EXTRAS_BYTES/,
     );
 
-    const driftAllowed = okSmokeSrc.replace('"fetch:jina"', '"fetch:brave"');
+    const driftAllowed = okSmokeSrc.replace('"fetch:my-engine"', '"fetch:brave"');
     const allowedErrors = checkSmokeLiveSync(extrasSrc, driftAllowed, archDoc).join("\n");
-    expect(allowedErrors).toMatch(/fetch:jina/);
+    expect(allowedErrors).toMatch(/\[smoke-live-sync\]/);
+    expect(allowedErrors).toMatch(/fetch:my-engine/);
     expect(allowedErrors).toMatch(/fetch:brave/);
+
+    const dynamicSet = okSmokeSrc.replace(
+      '["search:exa", "fetch:my-engine"]',
+      '["search:exa", DYNAMIC_EXTRA]',
+    );
+    expect(checkSmokeLiveSync(extrasSrc, dynamicSet, archDoc).join("\n")).toMatch(
+      /\[smoke-live-sync\].*非静态/,
+    );
+
+    const spreadSet = okSmokeSrc.replace(
+      '["search:exa", "fetch:my-engine"]',
+      '["search:exa", ...more]',
+    );
+    expect(checkSmokeLiveSync(extrasSrc, spreadSet, archDoc).join("\n")).toMatch(
+      /\[smoke-live-sync\].*非静态/,
+    );
+
+    const emptySet = 'const EXTRAS_ALLOWED = new Set([]);';
+    const missingAll = checkSmokeLiveSync("", emptySet, "# no section").join("\n");
+    expect(missingAll).toMatch(/DEFAULT_MAX_PROVIDER_EXTRAS_BYTES/);
+    expect(missingAll).toMatch(/MAX_PROVIDER_EXTRAS_BYTES/);
+    expect(missingAll).toMatch(/命名空间扩展契约与默认平衡档/);
+    expect(missingAll).toMatch(/EXTRAS_ALLOWED.*0 条/);
   });
 });

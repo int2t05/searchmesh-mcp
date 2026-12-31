@@ -3,7 +3,6 @@ import {
   buildDiff,
   buildReviewMessages,
   callLlmReview,
-  DEFAULT_MAX_DIFF_CHARS,
   DEFAULT_MAX_TOKENS,
   EXCLUDED_DIFF_PATHSPECS,
   EXCLUDED_EXACT_PATHS,
@@ -98,10 +97,11 @@ describe("validateEnvConfig", () => {
     ).toThrow(/LLM_REVIEW_MODEL/);
   });
 
-  it("parses valid overrides and rejects invalid numeric env vars", () => {
-    expect(DEFAULT_MAX_DIFF_CHARS).toBe(1000000);
+  it("defaults maxDiffChars to 1000000", () => {
     expect(validateEnvConfig(FAKE_ENV).maxDiffChars).toBe(1000000);
+  });
 
+  it("parses valid overrides and rejects invalid numeric env vars", () => {
     const cfg = validateEnvConfig({
       ...FAKE_ENV,
       LLM_REVIEW_MAX_DIFF_CHARS: "1200",
