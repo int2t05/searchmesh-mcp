@@ -63,6 +63,14 @@ function selfTest() {
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default { ...s }'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = [...[s]]'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = `${s}`'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = obj[s]'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = (0, s)'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = s.foo; export { leak }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = { s }; export { leak }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = { [s]: 1 }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = cond ? s : other'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = cond && s'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s ?? other'],
     ["env", "server.ts", "process.env"],
     ["env", "core/proxy.ts", 'process["env"]'],
     ["env", "core/proxy.ts", 'process["en" + "v"]'],
@@ -108,6 +116,7 @@ function selfTest() {
     ["providers/search/index.ts", 'import "./a.js"'],
     ["providers/fetch/readability.ts", safe],
     ["providers/fetch/readability.ts", `${safe}; export class R { run() { return ssrfSafeFetch; } }`],
+    ["providers/fetch/readability.ts", `${safe}; export const fn = () => ssrfSafeFetch`],
     ["providers/fetch/readability.ts", 'import { ssrfSafeFetch as other } from "./text.js"; export { other }'],
     ["providers/index.ts", 'import { ProviderRegistry } from "../core/registry.js"'],
     ["core/config.ts", 'import { env } from "node:process"; void env; void process.env'],
@@ -272,7 +281,7 @@ function collectGuardedLocals(ast, from, guarded) {
       }
     }
   }
-  // 追踪单层本地别名（如 const leak = s），防止经中间变量再导出。
+  // 追踪顶层派生值别名（如 const leak = s.foo 或 const leak = { s }，任意深度不动点），防止变量绑定绕过再导出检查。
   let changed = true;
   while (changed) {
     changed = false;
@@ -280,8 +289,7 @@ function collectGuardedLocals(ast, from, guarded) {
       if (!ts.isVariableStatement(stmt)) continue;
       for (const decl of stmt.declarationList.declarations) {
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-        const init = ts.skipOuterExpressions(decl.initializer);
-        if (ts.isIdentifier(init) && locals.has(init.text) && !locals.has(decl.name.text)) {
+        if (exprContainsGuardedLocal(decl.initializer, locals) && !locals.has(decl.name.text)) {
           locals.add(decl.name.text);
           changed = true;
         }
@@ -302,7 +310,12 @@ function exprContainsGuardedLocal(expr, locals) {
   if (ts.isObjectLiteralExpression(unwrapped)) {
     return unwrapped.properties.some((prop) => {
       if (ts.isShorthandPropertyAssignment(prop)) return locals.has(prop.name.text);
-      if (ts.isPropertyAssignment(prop)) return exprContainsGuardedLocal(prop.initializer, locals);
+      if (ts.isPropertyAssignment(prop)) {
+        const computedHit =
+          ts.isComputedPropertyName(prop.name) &&
+          exprContainsGuardedLocal(prop.name.expression, locals);
+        return computedHit || exprContainsGuardedLocal(prop.initializer, locals);
+      }
       if (ts.isSpreadAssignment(prop)) return exprContainsGuardedLocal(prop.expression, locals);
       return false;
     });
@@ -314,8 +327,36 @@ function exprContainsGuardedLocal(expr, locals) {
         : exprContainsGuardedLocal(el, locals),
     );
   }
-  if (ts.isPropertyAccessExpression(unwrapped) || ts.isElementAccessExpression(unwrapped)) {
+  if (ts.isPropertyAccessExpression(unwrapped)) {
     return exprContainsGuardedLocal(unwrapped.expression, locals);
+  }
+  if (ts.isElementAccessExpression(unwrapped)) {
+    return (
+      exprContainsGuardedLocal(unwrapped.expression, locals) ||
+      exprContainsGuardedLocal(unwrapped.argumentExpression, locals)
+    );
+  }
+  if (ts.isConditionalExpression(unwrapped)) {
+    return (
+      exprContainsGuardedLocal(unwrapped.whenTrue, locals) ||
+      exprContainsGuardedLocal(unwrapped.whenFalse, locals)
+    );
+  }
+  if (ts.isBinaryExpression(unwrapped)) {
+    const kind = unwrapped.operatorToken.kind;
+    if (kind === ts.SyntaxKind.CommaToken) {
+      return exprContainsGuardedLocal(unwrapped.right, locals);
+    }
+    if (
+      kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+      kind === ts.SyntaxKind.BarBarToken ||
+      kind === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      return (
+        exprContainsGuardedLocal(unwrapped.left, locals) ||
+        exprContainsGuardedLocal(unwrapped.right, locals)
+      );
+    }
   }
   if (ts.isTemplateExpression(unwrapped)) {
     return unwrapped.templateSpans.some((span) => exprContainsGuardedLocal(span.expression, locals));

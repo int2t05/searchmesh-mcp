@@ -221,11 +221,47 @@ function extractSection(markdown, headingPrefix) {
 }
 
 /**
- * @param {string} sectionMarkdown
- * @param {RegExp} tokenPattern
+ * 按未转义竖线切分 GFM 表格行，保留 `\|` 字面量且兼容省略尾竖线。
+ * @param {string} line
  */
-function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
-  const tokens = new Set();
+function splitMarkdownTableRow(line) {
+  /** @type {string[]} */
+  const cells = [];
+  let current = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < line.length) {
+      current += ch + line[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+
+  if (line.startsWith("|")) {
+    cells.shift();
+  }
+  // 仅当末尾存在未转义分隔符 `|` 时裁掉其右侧空尾项。
+  let trailingBackslashes = 0;
+  for (let i = line.length - 2; i >= 0 && line[i] === "\\"; i -= 1) {
+    trailingBackslashes += 1;
+  }
+  if (line.endsWith("|") && trailingBackslashes % 2 === 0) {
+    cells.pop();
+  }
+  return cells;
+}
+
+/** @param {string} sectionMarkdown */
+function readMarkdownTableRows(sectionMarkdown) {
+  /** @type {string[][]} */
+  const rows = [];
   const lines = stripFencedCode(sectionMarkdown).split(/\r?\n/);
   let seenHeader = false;
   let seenSeparator = false;
@@ -236,10 +272,7 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
       if (seenSeparator) break;
       continue;
     }
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
+    const cells = splitMarkdownTableRow(line);
     if (cells.length === 0) continue;
     if (!seenHeader) {
       seenHeader = true;
@@ -251,13 +284,24 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
       }
       continue;
     }
-    const firstCell = cells[0];
-    const match = /`([^`]+)`/.exec(firstCell);
+    rows.push(cells);
+  }
+
+  return rows;
+}
+
+/**
+ * @param {string} sectionMarkdown
+ * @param {RegExp} tokenPattern
+ */
+function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
+  const tokens = new Set();
+  for (const cells of readMarkdownTableRows(sectionMarkdown)) {
+    const match = /`([^`]+)`/.exec(cells[0]);
     if (match && tokenPattern.test(match[1])) {
       tokens.add(match[1]);
     }
   }
-
   return tokens;
 }
 
@@ -272,12 +316,12 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
 function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   for (const item of leftSet) {
     if (!rightSet.has(item)) {
-      errors.push(`${label}: present in ${leftName} but missing in ${rightName}: "${item}"`);
+      errors.push(`${label}: ${leftName} 中存在但 ${rightName} 中缺失 "${item}"`);
     }
   }
   for (const item of rightSet) {
     if (!leftSet.has(item)) {
-      errors.push(`${label}: present in ${rightName} but missing in ${leftName}: "${item}"`);
+      errors.push(`${label}: ${rightName} 中存在但 ${leftName} 中缺失 "${item}"`);
     }
   }
 }
@@ -296,18 +340,40 @@ function getMemberAccess(node) {
 }
 
 /** @param {ts.Node} node */
+function unwrapBoundCallee(node) {
+  const unwrapped = ts.skipOuterExpressions(node);
+  if (!ts.isCallExpression(unwrapped)) return null;
+  let member = getMemberAccess(unwrapped.expression);
+  // 剥离 .bind(...) 以及 .bind.call(...) / .bind.apply(...) 等间接绑定包装。
+  while (member !== null && (member.name === "call" || member.name === "apply")) {
+    member = getMemberAccess(member.target);
+  }
+  return member !== null && member.name === "bind" ? member.target : null;
+}
+
+/** @param {ts.Node} node */
+function unwrapBoundChain(node) {
+  let cur = ts.skipOuterExpressions(node);
+  for (;;) {
+    const next = unwrapBoundCallee(cur);
+    if (next === null) return cur;
+    cur = ts.skipOuterExpressions(next);
+  }
+}
+
+/** @param {ts.Node} node */
 function unwrapEachCall(node) {
   const unwrapped = ts.skipOuterExpressions(node);
   let inner = null;
   if (ts.isCallExpression(unwrapped)) {
-    inner = getMemberAccess(unwrapped.expression);
+    inner = getMemberAccess(unwrapBoundChain(unwrapped.expression));
   } else if (ts.isTaggedTemplateExpression(unwrapped)) {
-    inner = getMemberAccess(unwrapped.tag);
+    inner = getMemberAccess(unwrapBoundChain(unwrapped.tag));
   }
   while (inner !== null) {
     if (inner.name === "each") return inner;
     if (inner.name === "call" || inner.name === "apply" || inner.name === "bind") {
-      inner = getMemberAccess(inner.target);
+      inner = getMemberAccess(unwrapBoundChain(inner.target));
       continue;
     }
     break;
@@ -315,12 +381,44 @@ function unwrapEachCall(node) {
   return null;
 }
 
-/** @param {ts.Node} node */
-function unwrapBoundCallee(node) {
-  const unwrapped = ts.skipOuterExpressions(node);
-  if (!ts.isCallExpression(unwrapped)) return null;
-  const member = getMemberAccess(unwrapped.expression);
-  return member !== null && member.name === "bind" ? member.target : null;
+/**
+ * 提取测试调用中实际传入目标函数的候选实参，跳过 call/bind/apply 的 thisArg 层。
+ * @param {ts.Expression} callee
+ * @param {ts.NodeArray<ts.Expression>} args
+ * @returns {ts.Expression[]}
+ */
+function extractTestOptionArgs(callee, args) {
+  const member = getMemberAccess(callee);
+  if (member !== null) {
+    if (member.name === "apply") {
+      const inner = getMemberAccess(member.target);
+      if (inner !== null && (inner.name === "call" || inner.name === "bind" || inner.name === "apply")) {
+        const forwarded = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+        return forwarded !== undefined && ts.isArrayLiteralExpression(forwarded)
+          ? [...forwarded.elements.slice(1)]
+          : [];
+      }
+      const applyArgs = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+      return applyArgs !== undefined && ts.isArrayLiteralExpression(applyArgs)
+        ? [...applyArgs.elements]
+        : [];
+    }
+    if (member.name === "call" || member.name === "bind") {
+      const inner = getMemberAccess(member.target);
+      if (inner !== null && (inner.name === "call" || inner.name === "bind")) {
+        return args.slice(2);
+      }
+      return args.slice(1);
+    }
+  }
+  const boundTarget = unwrapBoundCallee(callee);
+  if (boundTarget !== null && getMemberAccess(boundTarget)?.name === "apply") {
+    const applyArgs = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+    return applyArgs !== undefined && ts.isArrayLiteralExpression(applyArgs)
+      ? [...applyArgs.elements]
+      : [];
+  }
+  return [...args];
 }
 
 /** @param {ts.Expression} callee */
@@ -450,14 +548,7 @@ export function checkNoTestSkips(file, code) {
       const skipAccess = ts.isTaggedTemplateExpression(callee) ? null : findTestSkipAccess(callee);
       reportTestSkipAccess(violations, source, normFile, node, skipAccess);
       if (isOptionTestCallee(callee)) {
-        const candidateArgs = [...node.arguments];
-        if (getMemberAccess(callee)?.name === "apply" && node.arguments.length >= 2) {
-          const applyArgs = ts.skipOuterExpressions(node.arguments[1]);
-          if (ts.isArrayLiteralExpression(applyArgs)) {
-            candidateArgs.push(...applyArgs.elements);
-          }
-        }
-        for (const rawArg of candidateArgs) {
+        for (const rawArg of extractTestOptionArgs(callee, node.arguments)) {
           const arg = ts.skipOuterExpressions(rawArg);
           if (!ts.isObjectLiteralExpression(arg)) continue;
           for (const prop of arg.properties) {
@@ -654,7 +745,7 @@ export function extractIndexedAdrs(readmeContent, adrDir = ADR_DIR) {
  * @param {string} fileName
  * @param {string} constName
  */
-function extractNumericConst(source, fileName, constName) {
+function findTopLevelConstInitializer(source, fileName, constName) {
   const sourceFile = ts.createSourceFile(
     fileName,
     source,
@@ -664,16 +755,14 @@ function extractNumericConst(source, fileName, constName) {
   );
   for (const stmt of sourceFile.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
+    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
     for (const decl of stmt.declarationList.declarations) {
       if (
         ts.isIdentifier(decl.name) &&
         decl.name.text === constName &&
         decl.initializer !== undefined
       ) {
-        const init = ts.skipOuterExpressions(decl.initializer);
-        if (ts.isNumericLiteral(init)) {
-          return Number(init.text.replaceAll("_", ""));
-        }
+        return ts.skipOuterExpressions(decl.initializer);
       }
     }
   }
@@ -685,46 +774,51 @@ function extractNumericConst(source, fileName, constName) {
  * @param {string} fileName
  * @param {string} constName
  */
-function extractStringSetConst(source, fileName, constName) {
-  const sourceFile = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    fileName.endsWith(".mjs") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
-  );
-  const items = new Set();
-  for (const stmt of sourceFile.statements) {
-    if (!ts.isVariableStatement(stmt)) continue;
-    for (const decl of stmt.declarationList.declarations) {
-      if (
-        !ts.isIdentifier(decl.name) ||
-        decl.name.text !== constName ||
-        decl.initializer === undefined
-      ) {
-        continue;
-      }
-      const init = ts.skipOuterExpressions(decl.initializer);
-      if (
-        ts.isNewExpression(init) &&
-        ts.isIdentifier(init.expression) &&
-        init.expression.text === "Set" &&
-        init.arguments !== undefined &&
-        init.arguments.length >= 1
-      ) {
-        const arg = ts.skipOuterExpressions(init.arguments[0]);
-        if (ts.isArrayLiteralExpression(arg)) {
-          for (const el of arg.elements) {
-            const value = staticString(el);
-            if (value !== null) {
-              items.add(value);
-            }
-          }
-        }
-      }
-    }
+function extractNumericConst(source, fileName, constName) {
+  const init = findTopLevelConstInitializer(source, fileName, constName);
+  if (init !== null && ts.isNumericLiteral(init)) {
+    return Number(init.text.replaceAll("_", ""));
   }
-  return items;
+  return null;
+}
+
+/**
+ * @param {string} source
+ * @param {string} fileName
+ * @param {string} constName
+ */
+function extractStringSetConst(source, fileName, constName) {
+  const items = new Set();
+  /** @type {string[]} */
+  const errors = [];
+  const init = findTopLevelConstInitializer(source, fileName, constName);
+  if (init === null) {
+    return { items, errors };
+  }
+  if (
+    !ts.isNewExpression(init) ||
+    !ts.isIdentifier(init.expression) ||
+    init.expression.text !== "Set" ||
+    init.arguments === undefined ||
+    init.arguments.length < 1
+  ) {
+    errors.push(`[smoke-live-sync] ${fileName}: ${constName} 必须为静态 new Set([...]) 字面量`);
+    return { items, errors };
+  }
+  const arg = ts.skipOuterExpressions(init.arguments[0]);
+  if (!ts.isArrayLiteralExpression(arg)) {
+    errors.push(`[smoke-live-sync] ${fileName}: ${constName} 参数必须为静态数组字面量`);
+    return { items, errors };
+  }
+  for (const el of arg.elements) {
+    const value = staticString(el);
+    if (value === null) {
+      errors.push(`[smoke-live-sync] ${fileName}: ${constName} 含非静态或展开元素`);
+      continue;
+    }
+    items.add(value);
+  }
+  return { items, errors };
 }
 
 /** @param {string} archContent */
@@ -732,34 +826,14 @@ function extractArchExtrasAllowed(archContent) {
   const section = extractSection(archContent, "## 命名空间扩展契约与默认平衡档");
   if (section === null) return null;
   const allowed = new Set();
-  const lines = stripFencedCode(section).split(/\r?\n/);
-  let seenHeader = false;
-  let seenSeparator = false;
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line.startsWith("|")) {
-      if (seenSeparator) break;
+  for (const cells of readMarkdownTableRows(section)) {
+    const match = /^(Search|Fetch)\s*·\s*`([a-z0-9_-]+)`$/.exec(cells[0]);
+    if (!match) continue;
+    const extrasCell = cells[3] ?? "";
+    if (!extrasCell || extrasCell === "—" || extrasCell === "-" || extrasCell === "无") {
       continue;
     }
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
-    if (cells.length === 0) continue;
-    if (!seenHeader) {
-      seenHeader = true;
-      continue;
-    }
-    if (!seenSeparator) {
-      if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) {
-        seenSeparator = true;
-      }
-      continue;
-    }
-    const match = /^(Search|Fetch)\s*·\s*`([a-z0-9_]+)`$/.exec(cells[0]);
-    if (match) {
-      allowed.add(`${match[1].toLowerCase()}:${match[2]}`);
-    }
+    allowed.add(`${match[1].toLowerCase()}:${match[2]}`);
   }
   return allowed;
 }
@@ -779,34 +853,41 @@ export function checkSmokeLiveSync(extrasSrc, smokeLiveSrc, archContent) {
     "MAX_PROVIDER_EXTRAS_BYTES",
   );
   if (coreMaxBytes === null) {
-    errors.push("src/core/extras.ts: missing numeric constant DEFAULT_MAX_PROVIDER_EXTRAS_BYTES");
+    errors.push(
+      "[smoke-live-sync] src/core/extras.ts: 缺少数值常量 DEFAULT_MAX_PROVIDER_EXTRAS_BYTES",
+    );
   }
   if (smokeMaxBytes === null) {
-    errors.push("scripts/smoke-live.mjs: missing numeric constant MAX_PROVIDER_EXTRAS_BYTES");
+    errors.push(
+      "[smoke-live-sync] scripts/smoke-live.mjs: 缺少数值常量 MAX_PROVIDER_EXTRAS_BYTES",
+    );
   }
   if (coreMaxBytes !== null && smokeMaxBytes !== null && coreMaxBytes !== smokeMaxBytes) {
     errors.push(
-      `MAX_PROVIDER_EXTRAS_BYTES mismatch: src/core/extras.ts has ${coreMaxBytes}, scripts/smoke-live.mjs has ${smokeMaxBytes}`,
+      `[smoke-live-sync] MAX_PROVIDER_EXTRAS_BYTES 不一致: src/core/extras.ts=${coreMaxBytes}, scripts/smoke-live.mjs=${smokeMaxBytes}`,
     );
   }
 
   const archAllowed = extractArchExtrasAllowed(archContent);
-  const smokeAllowed = extractStringSetConst(
+  const { items: smokeAllowed, errors: smokeSetErrors } = extractStringSetConst(
     smokeLiveSrc,
     "scripts/smoke-live.mjs",
     "EXTRAS_ALLOWED",
   );
+  errors.push(...smokeSetErrors);
+  if (smokeAllowed.size === 0 && smokeSetErrors.length === 0) {
+    errors.push("[smoke-live-sync] scripts/smoke-live.mjs: EXTRAS_ALLOWED 提取到 0 条记录");
+  }
   if (archAllowed === null) {
-    errors.push('docs/architecture.md: missing section "## 命名空间扩展契约与默认平衡档"');
+    errors.push(
+      '[smoke-live-sync] docs/architecture.md: 缺少章节 "## 命名空间扩展契约与默认平衡档"',
+    );
   } else {
     if (archAllowed.size === 0) {
-      errors.push('docs/architecture.md: extracted 0 provider_extras entries');
-    }
-    if (smokeAllowed.size === 0) {
-      errors.push("scripts/smoke-live.mjs: extracted 0 EXTRAS_ALLOWED entries");
+      errors.push("[smoke-live-sync] docs/architecture.md: 提取到 0 条 provider_extras 记录");
     }
     diffSets(
-      "smoke:live EXTRAS_ALLOWED",
+      "[smoke-live-sync] EXTRAS_ALLOWED",
       "docs/architecture.md",
       archAllowed,
       "scripts/smoke-live.mjs",
