@@ -38,8 +38,8 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 ## 验证坑位、合入门禁与清理
 
 - **本地验证与冒烟**：唯一本地门禁 `npm run verify`（`check:docs` → `check:boundaries`（AST 自检与源码扫描）→ 零警告类型感知 `lint` → `typecheck` → `test:coverage` → `build` → `test:stdio` → `test:pack`），另配 `npm run check:audit` 审计依赖漏洞。新克隆仓库执行 `git config core.hooksPath .githooks` 启用轻量 `pre-push` 静态校验（`check:docs` + `lint` + `typecheck`）。
-- **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 联接/软链；增删 npm 依赖须显式加 `--registry=https://registry.npmjs.org`（防镜像源污染 `package-lock.json`）。否则验证前可临时 `mklink /J node_modules <主仓>/node_modules`（macOS/Linux 用 `ln -s`），结束立即 `rmdir node_modules` / `rm node_modules`（禁止用 `rm -rf`）。
-- **PR 拆分与堆叠**：云端 `llm-review` 单 PR diff 上限 `60000` 字符（排除锁文件），大改动提前拆分；Stacked PR 合入删父分支前须先把子 PR base 切回 `main`，防 GitHub 自动关闭子 PR。
+- **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 联接/软链；否则验证前可临时 `mklink /J node_modules <主仓>/node_modules`（macOS/Linux 用 `ln -s`），结束立即 `rmdir node_modules` / `rm node_modules`（禁止用 `rm -rf`）。增删 npm 依赖须显式加 `--registry=https://registry.npmjs.org`（防镜像源污染 `package-lock.json`）。
+- **PR 拆分与堆叠**：云端 `llm-review` 单 PR diff 默认上限 `1000000` 字符（排除锁文件与构建/静态产物，可经 `LLM_REVIEW_MAX_DIFF_CHARS` 覆盖）；Stacked PR 合入删父分支前须先把子 PR base 切回 `main`，防 GitHub 自动关闭子 PR。
 - **Codex CLI 沙箱**：Windows 沙箱可能无法拉起子进程（`spawn EPERM`），改完即交主环境跑 `npm run verify`。
 - **自动合入门禁（全过即自动 squash 合入，否则贴 `needs-human`）**：
   1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI（Node 20 / 22 / 24 Ubuntu + Node 24 Windows + `audit` + CodeQL `Analyze (javascript-typescript)`）全绿；
