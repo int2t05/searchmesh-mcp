@@ -98,6 +98,7 @@ export function createBraveSearchProvider(): SearchProvider {
     capabilities: {
       options: Object.keys(BRAVE_OPTIONS.shape),
       extras: ["items", ...FILTERS.filter((key) => key !== "web")],
+      // 默认仅收集上游已返回的片段，不主动发送 extra_snippets=true。
       defaults: ["extra_snippets"],
     },
     isConfigured(config: SearchMeshConfig): boolean {

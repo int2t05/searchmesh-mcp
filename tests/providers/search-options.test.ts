@@ -364,6 +364,22 @@ describe("MCP tools/list and providers_status contracts", () => {
 });
 
 describe("exa thick search adapter", () => {
+  it.each([
+    { field: "highlights", limit: 400, options: {} },
+    { field: "highlights", limit: 800, options: { highlights_max_chars: 800 } },
+    { field: "summary", limit: 1000, options: {} },
+    { field: "text", limit: 400, options: {} },
+  ])("redacts Exa $field snippets before the $limit character boundary", async ({ field, limit, options }) => {
+    const secret = "sensitive-key-crossing-the-boundary";
+    const prefix = "x".repeat(limit - 14);
+    const raw = prefix + secret + "trailing text";
+    const result = { title: "Exa", url: "https://example.org/a",
+      [field]: field === "highlights" ? [raw] : raw };
+    const batch = await createExaSearchProvider().search({ query: "q", maxResults: 1, options },
+      makeContext(() => Promise.resolve(jsonResponse({ results: [result] })), { EXA_API_KEY: secret }));
+    expect(batch.items[0]?.snippet).toBe(prefix + "[REDACTED]t...");
+  });
+
   it("maps bounded synthesis schemas, slow modes and structured responses", async () => {
     const provider = createExaSearchProvider();
     const mock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({

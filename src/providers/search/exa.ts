@@ -104,14 +104,19 @@ function extractNonEmptyHighlights(item: Record<string, unknown>): string[] | un
   return out.length > 0 ? out : undefined;
 }
 
-function extractSnippet(item: Record<string, unknown>, highlights: readonly string[] | undefined, secrets: readonly string[]): string {
+function extractSnippet(
+  item: Record<string, unknown>,
+  highlights: readonly string[] | undefined,
+  secrets: readonly string[],
+  highlightLimit = EXA_HIGHLIGHT_MAX_CHARS,
+): string {
   if (highlights !== undefined) {
-    return highlights.join(" ");
+    return redactAndTruncate(highlights.join(" "), highlightLimit, secrets) ?? "";
   }
 
   const summary = readNonEmptyString(item, "summary");
   if (summary !== undefined) {
-    return summary;
+    return redactAndTruncate(summary, EXA_SUMMARY_MAX_CHARS, secrets) ?? "";
   }
 
   const text = readNonEmptyString(item, "text");
@@ -391,7 +396,7 @@ async function executeExaSearch(
     const item: ProviderSearchItem = {
       title: readString(rawItem, "title")?.trim() ?? "",
       url,
-      snippet: extractSnippet(rawItem, highlights, ctx.config.secrets),
+      snippet: extractSnippet(rawItem, highlights, ctx.config.secrets, options?.highlights_max_chars),
     };
     const score = readNumber(rawItem, "score");
     if (score !== undefined) {
