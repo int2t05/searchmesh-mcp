@@ -9,9 +9,9 @@ import {
 import {
   canonicalizeProviderOptions,
   DEFAULT_MAX_EXTRAS_STRING_LENGTH,
-  findForbiddenOptionKey,
   sanitizeProviderExtras,
 } from "../../src/core/extras.js";
+import { findForbiddenOptionKey } from "../../src/core/schema.js";
 import {
   ipv4ToUint32,
   ipv6HextetsToBigInt,

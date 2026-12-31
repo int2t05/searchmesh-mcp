@@ -302,14 +302,6 @@ export function createTavilySearchProvider(): SearchProvider {
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.tavilyApiKey?.trim());
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
-      return (await executeTavilySearch(input, ctx)).items;
-    },
-    searchWithExtras(
-      input: ProviderSearchInput,
-      ctx: ProviderContext,
-    ): Promise<ProviderSearchBatchResult> {
-      return executeTavilySearch(input, ctx);
-    },
+    search: executeTavilySearch,
   };
 }

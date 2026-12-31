@@ -4,9 +4,9 @@ import {
   DEFAULT_MAX_EXTRAS_STRING_LENGTH,
   DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
   canonicalizeProviderOptions,
-  findForbiddenOptionKey,
   sanitizeProviderExtras,
 } from "../../src/core/extras.js";
+import { findForbiddenOptionKey } from "../../src/core/schema.js";
 
 describe("extras helpers", () => {
   it("允许仅含安全选项的嵌套数组", () => {

@@ -183,14 +183,6 @@ export function createDeepseekSearchProvider(): SearchProvider {
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.deepseekApiKey?.trim());
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
-      return (await executeDeepseekSearch(input, ctx)).items;
-    },
-    searchWithExtras(
-      input: ProviderSearchInput,
-      ctx: ProviderContext,
-    ): Promise<ProviderSearchBatchResult> {
-      return executeDeepseekSearch(input, ctx);
-    },
+    search: executeDeepseekSearch,
   };
 }

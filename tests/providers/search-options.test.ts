@@ -3,20 +3,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
-import type { FetchLike, ProviderContext, SearchProvider } from "../../src/core/types.js";
+import type { FetchLike, ProviderContext } from "../../src/core/types.js";
 import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
 import { createExaSearchProvider } from "../../src/providers/search/exa.js";
 import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
 import { createMcpServer, createSearchMesh } from "../../src/server.js";
 import { readJsonBody } from "./helpers.js";
-
-function searchWithExtras(
-  provider: SearchProvider,
-  ...args: Parameters<NonNullable<SearchProvider["searchWithExtras"]>>
-) {
-  if (!provider.searchWithExtras) throw new Error("Expected searchWithExtras");
-  return provider.searchWithExtras(...args);
-}
 
 interface Harness {
   client: Client;
@@ -218,10 +210,8 @@ describe("exa thick search adapter", () => {
       ),
     );
     const provider = createExaSearchProvider();
-    expect(typeof provider.searchWithExtras).toBe("function");
 
-    const batch = await searchWithExtras(
-      provider,
+    const batch = await provider.search(
       { query: "default exa", maxResults: 5 },
       makeContext(fetchMock, { EXA_API_KEY: "exa-secret" }),
     );
@@ -244,8 +234,7 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const bareBatch = await searchWithExtras(
-      provider,
+    const bareBatch = await provider.search(
       { query: "bare", maxResults: 5 },
       makeContext(emptyFetch, { EXA_API_KEY: "exa-secret" }),
     );
@@ -296,8 +285,7 @@ describe("exa thick search adapter", () => {
     const ctx = makeContext(fetchMock, { EXA_API_KEY: "exa-secret" });
 
     // highlights: false without summary/text/max_age_hours omits contents entirely
-    await searchWithExtras(
-      provider,
+    await provider.search(
       {
         query: "no contents",
         maxResults: 3,
@@ -322,8 +310,7 @@ describe("exa thick search adapter", () => {
     expect("contents" in omittedBody).toBe(false);
 
     // Full options with text enabled
-    const deepBatch = await searchWithExtras(
-      provider,
+    const deepBatch = await provider.search(
       {
         query: "deep query",
         maxResults: 5,
@@ -377,8 +364,7 @@ describe("exa thick search adapter", () => {
     expect((extraItems[0]?.["text"] as string).length).toBe(2000);
 
     // Text field is omitted from extras when options.text is not true
-    const noTextBatch = await searchWithExtras(
-      provider,
+    const noTextBatch = await provider.search(
       { query: "default no text", maxResults: 5 },
       ctx,
     );
@@ -413,8 +399,7 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const emptyBatch = await searchWithExtras(
-      createExaSearchProvider(),
+    const emptyBatch = await createExaSearchProvider().search(
       { query: "empty output", maxResults: 5 },
       makeContext(emptyFetch, { EXA_API_KEY: "k" }),
     );
@@ -438,8 +423,7 @@ describe("exa thick search adapter", () => {
         }),
       ),
     );
-    const cappedBatch = await searchWithExtras(
-      createExaSearchProvider(),
+    const cappedBatch = await createExaSearchProvider().search(
       { query: "capped output", maxResults: 5 },
       makeContext(cappedFetch, { EXA_API_KEY: "k" }),
     );
@@ -483,8 +467,7 @@ describe("exa thick search adapter", () => {
       ),
     );
 
-    const batch = await searchWithExtras(
-      createExaSearchProvider(),
+    const batch = await createExaSearchProvider().search(
       { query: "secret boundary", maxResults: 5, options: { summary: true, text: true } },
       makeContext(fetchMock, { EXA_API_KEY: secret }),
     );
@@ -531,9 +514,7 @@ describe("tavily thick search adapter", () => {
     );
 
     const provider = createTavilySearchProvider();
-    expect(typeof provider.searchWithExtras).toBe("function");
-    const batch = await searchWithExtras(
-      provider,
+    const batch = await provider.search(
       { query: "default tavily", maxResults: 4, freshness: "week" },
       makeContext(fetchMock, { TAVILY_API_KEY: "tv-secret" }),
     );
@@ -582,8 +563,7 @@ describe("tavily thick search adapter", () => {
     );
 
     const provider = createTavilySearchProvider();
-    const batch = await searchWithExtras(
-      provider,
+    const batch = await provider.search(
       {
         query: "tavily rich",
         maxResults: 5,
@@ -658,8 +638,7 @@ describe("tavily thick search adapter", () => {
         }),
       ),
     );
-    const sparseBatch = await searchWithExtras(
-      provider,
+    const sparseBatch = await provider.search(
       { query: "sparse", maxResults: 2, freshness: "day", options: { end_date: "2026-12-20" } },
       makeContext(sparseFetch, { TAVILY_API_KEY: "tv-secret" }),
     );
@@ -697,8 +676,7 @@ describe("tavily thick search adapter", () => {
       ),
     );
 
-    const batch = await searchWithExtras(
-      createTavilySearchProvider(),
+    const batch = await createTavilySearchProvider().search(
       {
         query: "secret tavily",
         maxResults: 5,
@@ -748,11 +726,9 @@ describe("deepseek thick search adapter", () => {
     );
 
     const provider = createDeepseekSearchProvider();
-    expect(typeof provider.searchWithExtras).toBe("function");
     const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: "ds-secret" });
 
-    const defaultBatch = await searchWithExtras(
-      provider,
+    const defaultBatch = await provider.search(
       { query: "default ds", maxResults: 5 },
       ctx,
     );
@@ -770,8 +746,7 @@ describe("deepseek thick search adapter", () => {
       ],
     });
 
-    const contentBatch = await searchWithExtras(
-      provider,
+    const contentBatch = await provider.search(
       {
         query: "rich ds",
         maxResults: 5,
@@ -826,8 +801,7 @@ describe("deepseek thick search adapter", () => {
       ),
     );
 
-    const batch = await searchWithExtras(
-      createDeepseekSearchProvider(),
+    const batch = await createDeepseekSearchProvider().search(
       { query: "secret ds", maxResults: 5, options: { need_content: true } },
       makeContext(fetchMock, { DEEPSEEK_API_KEY: secret }),
     );

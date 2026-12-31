@@ -416,14 +416,6 @@ export function createExaSearchProvider(): SearchProvider {
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.exaApiKey?.trim());
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
-      return (await executeExaSearch(input, ctx)).items;
-    },
-    searchWithExtras(
-      input: ProviderSearchInput,
-      ctx: ProviderContext,
-    ): Promise<ProviderSearchBatchResult> {
-      return executeExaSearch(input, ctx);
-    },
+    search: executeExaSearch,
   };
 }

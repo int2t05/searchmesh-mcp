@@ -89,10 +89,15 @@
 | Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date` | `request_id`、`search_time_ms`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
 | Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（按需 `raw_content`、`favicon`） |
 | Search · `deepseek` | `summary` | `ori_question`、`localization`、`need_content` | `items`（`rerank_score`、`summary`，按需 `content`） |
+
+Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+
+| 能力 / Provider | 默认平衡档 | 支持的 `provider_options.<id>` | 返回的 `provider_extras.<id>` |
+| --- | --- | --- | --- |
 | Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`、`max_age`、`mobile`、`proxy`、`location`、`remove_base64_images`、`block_ads` | `metadata`；按请求 `formats` 返回 `html`、`raw_html`、`links`、`summary` |
 | Fetch · `jina` | `metadata` | `return_format`、`engine`、`target_selector`、`remove_selector`、`wait_for_selector`、`with_links_summary`、`with_images_summary`、`with_generated_alt`、`retain_images`、`cache_tolerance`、`no_cache`、`timeout` | `description`、`published_time`、`usage`；仅在 `return_format: "html"` 时返回 `html` |
 
-`brave`、`searxng`、`duckduckgo`、`readability` 与 `deepseek` Fetch 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
+Fetch 中的 `readability` 与 `deepseek` 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
 
 ## 默认优先级与环境变量
 

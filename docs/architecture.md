@@ -57,10 +57,15 @@ flowchart LR
 | Search · `exa` | `highlights`（`maxCharacters: 400`） | `type`、`category`、`highlights`、`highlights_max_chars`（`100–2000`）、`summary`、`text`、`max_age_hours`（`-1–8760`）、`end_published_date` | `request_id`、`search_time_ms`、`output`（`content`、`grounding`）、`items`（`url`、`author`、`summary`、`highlights`；`text` 仅在 `text: true` 时返回） |
 | Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`（`1–5`）、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`（显式日期优先于 `freshness`）、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（`url`；`raw_content` 仅在启用 `include_raw_content` 时返回，`favicon` 仅在 `include_favicon: true` 时返回） |
 | Search · `deepseek` | `summary`（不默认请求正文） | `ori_question`、`localization`、`need_content` | `items`（`url`、`rerank_score`、`summary`；`content` 仅在 `need_content: true` 时返回） |
+
+Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+
+| 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
+| --- | --- | --- | --- |
 | Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`（`markdown` / `html` / `rawHtml` / `links` / `summary`）、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`（`0–30000`）、`max_age`、`mobile`、`proxy`（`basic` / `enhanced` / `auto`）、`location`（`country`、`languages`）、`remove_base64_images`、`block_ads` | `metadata`（`title`、`description`、`language`、`source_url`、`status_code`、`og_title`、`og_description`、`error`）；`html`、`raw_html`、`links`、`summary` 仅在 `formats` 显式请求时返回 |
 | Fetch · `jina` | `metadata` | `return_format`（`markdown` / `text` / `html`）、`engine`（`direct` / `browser` / `cf-browser-rendering` / `readerlm-v2`）、`target_selector`、`remove_selector`、`wait_for_selector`（均拒 CR/LF/NUL）、`with_links_summary`（`boolean \| "all"`）、`with_images_summary`、`with_generated_alt`、`retain_images`（`all` / `none` / `alt`）、`cache_tolerance`（`0–86400`）、`no_cache`、`timeout`（`1–180`） | `description`、`published_time`、`usage`（`tokens`）；`html` 仅在 `return_format: "html"` 时返回 |
 
-`brave`、`searxng`、`duckduckgo`、`readability` 以及 `deepseek` Fetch（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
+Fetch 中的 `readability` 与 `deepseek`（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
 
 ## 模块与窄接口（Seam）
 

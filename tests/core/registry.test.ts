@@ -9,7 +9,7 @@ function makeSearchProvider(id: string): SearchProvider {
     costTier: "free_key",
     defaultRateLimitQps: 5,
     isConfigured: () => true,
-    search: () => Promise.resolve([]),
+    search: () => Promise.resolve({ items: [] }),
   };
 }
 

@@ -4,9 +4,9 @@
 import { redactSecrets } from "./errors.js";
 import {
   canonicalizeProviderOptions,
-  findForbiddenOptionKey,
   sanitizeProviderExtras,
 } from "./extras.js";
+import { findForbiddenOptionKey } from "./schema.js";
 import { isPlainObject, readString } from "./http.js";
 import type {
   FetchInput,

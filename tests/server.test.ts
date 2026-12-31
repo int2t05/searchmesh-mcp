@@ -778,8 +778,7 @@ describe("MCP Server", () => {
         defaults: ["include_answer"],
       },
       isConfigured: () => true,
-      search: () => Promise.resolve([]),
-      searchWithExtras: (input) =>
+      search: (input) =>
         Promise.resolve({
           items: [{ title: "TV", url: "https://tavily.test/doc", snippet: "ok" }],
           ...(input.options?.["include_answer"] === true ? { extras: { answer: "42" } } : {}),
@@ -791,7 +790,7 @@ describe("MCP Server", () => {
       costTier: "free_keyless",
       defaultRateLimitQps: 10,
       isConfigured: () => true,
-      search: () => Promise.resolve([{ title: "DDG", url: "https://ddg.test", snippet: "ok" }]),
+      search: () => Promise.resolve({ items: [{ title: "DDG", url: "https://ddg.test", snippet: "ok" }] }),
     });
     registry.registerFetch({
       id: "firecrawl",

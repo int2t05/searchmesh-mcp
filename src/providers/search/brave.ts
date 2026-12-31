@@ -11,6 +11,7 @@ import {
 import type {
   Freshness,
   ProviderContext,
+  ProviderSearchBatchResult,
   ProviderSearchInput,
   ProviderSearchItem,
   SearchMeshConfig,
@@ -37,7 +38,7 @@ export function createBraveSearchProvider(): SearchProvider {
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.braveApiKey?.trim());
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
+    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchBatchResult> {
       const apiKey = ctx.config.braveApiKey?.trim();
       if (!apiKey) {
         throw new ProviderError("missing_key", "brave API key is not configured");
@@ -74,7 +75,7 @@ export function createBraveSearchProvider(): SearchProvider {
       // Brave 无网页结果时会省略 web 或 web.results。
       const rawWeb = payload["web"];
       if (rawWeb === undefined) {
-        return [];
+        return { items: [] };
       }
       if (!isPlainObject(rawWeb)) {
         throw new ProviderError("invalid_response", "brave returned invalid search payload");
@@ -82,7 +83,7 @@ export function createBraveSearchProvider(): SearchProvider {
 
       const rawResults = rawWeb["results"];
       if (rawResults === undefined) {
-        return [];
+        return { items: [] };
       }
       if (!Array.isArray(rawResults)) {
         throw new ProviderError("invalid_response", "brave returned invalid search payload");
@@ -115,7 +116,7 @@ export function createBraveSearchProvider(): SearchProvider {
         }
       }
 
-      return items;
+      return { items };
     },
   };
 }
