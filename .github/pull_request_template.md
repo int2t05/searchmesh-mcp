@@ -20,7 +20,7 @@ Closes #
 - [ ] `npm run test:stdio`
 - [ ] `npm run test:pack`
 - [ ] `npm run check:audit`
-- [ ] CI 全绿（Node 20 / 22 / 24 Ubuntu + Node 24 Windows / macOS + `audit` + `llm-review` + `Analyze (javascript-typescript)`）
+- [ ] CI 全绿（Node 20 / 22 / 24 Ubuntu + Node 24 Windows + `audit` + `llm-review` + `Analyze (javascript-typescript)`）
 
 MCP Smoke Check（工具契约/传输/运行态变更必附真实 `stdio` 调用输出）：
 - [ ] 真实 MCP `stdio` 调用输出已附（或注明纯文档/配置不涉及）
