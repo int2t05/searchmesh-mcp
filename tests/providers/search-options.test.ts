@@ -199,6 +199,46 @@ it("maps SearXNG lists and exposes only useful diagnostics", async () => {
   }
 });
 
+it.each([
+  { domains: { excludeDomains: ["bad.example"] }, maxResults: 2, web: false },
+  { domains: { excludeDomains: ["bad.example"] }, maxResults: 1, web: true },
+  { domains: { includeDomains: ["good.example"] }, maxResults: 1, web: false },
+])("filters Brave verticals before counting rows with $domains, web=$web", async ({ domains, maxResults, web }) => {
+  const good = { title: "ok", url: "https://good.example/a" };
+  const bad = { title: "blocked", url: "https://bad.example/b" };
+  const filters = ["news", "videos", "locations", "infobox", "discussions", "faq"];
+  const payload = Object.fromEntries(filters.map((key) => [key, { results: [bad, good] }]));
+  if (web) payload["web"] = { results: [bad] };
+  const mesh = createSearchMesh({
+    env: { BRAVE_API_KEY: "brave-secret" },
+    fetch: () => Promise.resolve(jsonResponse(payload)),
+  });
+  const output = await mesh.search({
+    mode: "fallback", query: "q", maxResults, ...domains, providers: ["brave"],
+    providerOptions: { brave: { result_filter: filters } },
+  });
+  expect(output.results.map((item) => item.url)).toEqual([good.url]);
+  for (const key of filters) expect(output.providerExtras?.["brave"]?.[key]).toEqual([good]);
+});
+
+it("deduplicates Brave fallback URLs without merging vertical blocks", async () => {
+  const first = { title: "one", url: "https://good.example/a" };
+  const repeated = { title: "duplicate", url: "https://good.example/a#fragment" };
+  const second = { title: "two", url: "https://good.example/b" };
+  const mesh = createSearchMesh({
+    env: { BRAVE_API_KEY: "brave-secret" },
+    fetch: () => Promise.resolve(jsonResponse({
+      news: { results: [first] }, videos: { results: [repeated, second] },
+    })),
+  });
+  const output = await mesh.search({
+    mode: "fallback", query: "q", maxResults: 2, providers: ["brave"],
+    providerOptions: { brave: { result_filter: ["news", "videos"] } },
+  });
+  expect(output.results.map((item) => item.url)).toEqual([first.url, second.url]);
+  expect(output.providerExtras?.["brave"]).toEqual({ news: [first], videos: [repeated, second] });
+});
+
 afterEach(async () => {
   while (activeHarnesses.length > 0) {
     const harness = activeHarnesses.pop();

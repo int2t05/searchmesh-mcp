@@ -18,7 +18,7 @@ import type {
   SearchMeshConfig,
   SearchProvider,
 } from "../../core/types.js";
-import { parseHttpUrl } from "../../core/url.js";
+import { matchesDomainFilter, normalizeUrl, parseHttpUrl } from "../../core/url.js";
 import {
   appendDomainOperators, clampInt, extraFields, extraStrings,
   normalizeFreshness, readExtraUrl, setSearchParams,
@@ -42,9 +42,10 @@ function readVerticals(
   secrets: readonly string[],
   items: ProviderSearchItem[],
   limit: number,
+  input: ProviderSearchInput,
 ): Record<string, unknown> {
   const extras: Record<string, unknown> = {};
-  const fallback = items.length === 0;
+  const fallbackUrls = items.length === 0 ? new Set<string>() : undefined;
   for (const key of new Set(filters)) {
     const block = payload[key];
     if (key === "web" || !isPlainObject(block)) continue;
@@ -57,12 +58,18 @@ function readVerticals(
     if (!Array.isArray(block["results"])) continue;
     for (const entry of block["results"]) {
       if (!isPlainObject(entry)) continue;
-      const fields = extraFields(entry, ["title", "description", "question", "answer", "name", "long_desc"], secrets);
+      // 核心层仅按最终 URL 对齐 items，垂直块须在占用名额前自行筛选。
       const url = readExtraUrl(entry["url"], secrets);
+      if (!matchesDomainFilter(url ?? "", input.includeDomains, input.excludeDomains)) continue;
+      const fields = extraFields(entry, ["title", "description", "question", "answer", "name", "long_desc"], secrets);
       if (url) fields["url"] = url;
       const title = fields["title"] ?? fields["question"] ?? fields["name"];
-      if (fallback && url && title && items.length < limit) {
-        items.push({ title, url, snippet: fields["description"] ?? fields["answer"] ?? "" });
+      if (fallbackUrls && url && title && items.length < limit) {
+        const normalized = normalizeUrl(url);
+        if (!fallbackUrls.has(normalized)) {
+          fallbackUrls.add(normalized);
+          items.push({ title, url, snippet: fields["description"] ?? fields["answer"] ?? "" });
+        }
       }
       if (Object.keys(fields).length) rows.push(fields);
       if (rows.length >= Math.min(limit, 5)) break;
@@ -148,7 +155,7 @@ export function createBraveSearchProvider(): SearchProvider {
           continue;
         }
         const url = parseHttpUrl(readString(rawItem, "url"));
-        if (url === undefined) {
+        if (url === undefined || !matchesDomainFilter(url, input.includeDomains, input.excludeDomains)) {
           continue;
         }
 
@@ -171,7 +178,7 @@ export function createBraveSearchProvider(): SearchProvider {
         }
       }
 
-      const extras = readVerticals(payload, options.result_filter, ctx.config.secrets, items, limit);
+      const extras = readVerticals(payload, options.result_filter, ctx.config.secrets, items, limit, input);
       if (itemExtras.length) extras["items"] = itemExtras;
       return Object.keys(extras).length ? { items, extras } : { items };
     },
