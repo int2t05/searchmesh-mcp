@@ -23,9 +23,6 @@ export function parseIpv4ToUint32(ip: string): number | undefined {
     return undefined;
   }
   const parts = ip.split(".");
-  if (parts.length !== 4) {
-    return undefined;
-  }
   return ipv4ToUint32(
     Number(parts[0]),
     Number(parts[1]),
@@ -34,84 +31,53 @@ export function parseIpv4ToUint32(ip: string): number | undefined {
   );
 }
 
-function parseIpv6SegmentGroup(group: string): number[] | undefined {
+// 前置已排除 "%" 且通过 isIPv6()，每个分组均保证合法（含末尾点分 IPv4 与 16 位十六进制段）。
+function parseIpv6SegmentGroup(group: string): number[] {
   if (group.length === 0) {
     return [];
   }
-  const parts = group.split(":");
   const hextets: number[] = [];
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-    if (part === undefined || part.length === 0) {
-      return undefined;
-    }
+  for (const part of group.split(":")) {
     if (part.includes(".")) {
-      if (i !== parts.length - 1) {
-        return undefined;
-      }
-      const ipv4 = parseIpv4ToUint32(part);
-      if (ipv4 === undefined) {
-        return undefined;
-      }
+      const octets = part.split(".");
+      const ipv4 = ipv4ToUint32(
+        Number(octets[0]),
+        Number(octets[1]),
+        Number(octets[2]),
+        Number(octets[3]),
+      );
       hextets.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
     } else {
-      const value = Number.parseInt(part, 16);
-      if (!Number.isFinite(value) || value < 0 || value > 0xffff) {
-        return undefined;
-      }
-      hextets.push(value);
+      hextets.push(Number.parseInt(part, 16));
     }
   }
   return hextets;
 }
 
 export function parseIpv6ToHextets(ip: string): Ipv6Hextets | undefined {
-  if (!isIPv6(ip)) {
+  // node:net 的 isIPv6() 接受含 ":"/"." 的 %zone 后缀，须先拒绝 "%" 再交由分组解析。
+  if (ip.includes("%") || !isIPv6(ip)) {
     return undefined;
   }
-  const halves = ip.split("::");
-  if (halves.length > 2) {
-    return undefined;
-  }
-
+  const splitIdx = ip.indexOf("::");
   let merged: number[];
-  if (halves.length === 2) {
-    const left = parseIpv6SegmentGroup(halves[0] ?? "");
-    const right = parseIpv6SegmentGroup(halves[1] ?? "");
-    if (left === undefined || right === undefined) {
-      return undefined;
-    }
+  if (splitIdx !== -1) {
+    const left = parseIpv6SegmentGroup(ip.slice(0, splitIdx));
+    const right = parseIpv6SegmentGroup(ip.slice(splitIdx + 2));
     const zeroCount = 8 - left.length - right.length;
-    if (zeroCount < 1) {
-      return undefined;
-    }
     merged = [...left, ...new Array<number>(zeroCount).fill(0), ...right];
   } else {
-    const all = parseIpv6SegmentGroup(ip);
-    if (all === undefined) {
-      return undefined;
-    }
-    merged = all;
+    merged = parseIpv6SegmentGroup(ip);
   }
 
-  if (merged.length !== 8) {
-    return undefined;
-  }
-  const [h0, h1, h2, h3, h4, h5, h6, h7] = merged;
-  if (
-    h0 === undefined ||
-    h1 === undefined ||
-    h2 === undefined ||
-    h3 === undefined ||
-    h4 === undefined ||
-    h5 === undefined ||
-    h6 === undefined ||
-    h7 === undefined
-  ) {
-    return undefined;
-  }
-  return [h0, h1, h2, h3, h4, h5, h6, h7];
+  // 前置已排除 "%" 且通过 isIPv6()，上方补零后 merged 长度恒为 8；逐项写入定长元组避免无意义的空值回退分支。
+  const hextets: [number, number, number, number, number, number, number, number] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ];
+  merged.forEach((value, index) => {
+    hextets[index] = value;
+  });
+  return hextets;
 }
 
 export function ipv6HextetsToBigInt(hextets: Ipv6Hextets): bigint {

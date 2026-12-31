@@ -9,6 +9,10 @@ import {
 } from "../../src/core/extras.js";
 
 describe("extras helpers", () => {
+  it("允许仅含安全选项的嵌套数组", () => {
+    expect(findForbiddenOptionKey([{ filters: ["news", "books"] }, []])).toBeUndefined();
+  });
+
   it("canonicalizeProviderOptions 递归排序键名并忽略 undefined 属性", () => {
     const left = {
       tavily: { include_answer: true, search_depth: "basic", unused: undefined },
