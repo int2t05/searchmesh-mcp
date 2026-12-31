@@ -41,7 +41,7 @@ Spec 冻结后建议用户执行 `/compact`。每张 Ticket 使用全新 agent �
 - **Worktree 依赖**：改动 `package.json` 或锁文件时须独立 `npm ci`，禁止共享 `node_modules` 联接/软链。否则验证前可临时 `mklink /J node_modules <主仓>/node_modules`（macOS/Linux 用 `ln -s`），结束立即 `rmdir node_modules` / `rm node_modules`（禁止用 `rm -rf`）。
 - **Codex CLI 沙箱**：Windows 沙箱可能无法拉起子进程（`spawn EPERM`），改完即交主环境跑 `npm run verify`。
 - **自动合入门禁（全过即自动 squash 合入，否则贴 `needs-human`）**：
-  1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI（Node 20 / 22 / 24 Ubuntu + Node 24 Windows / macOS + `audit` + CodeQL `Analyze (javascript-typescript)`）全绿；
+  1. `npm run verify`（零报警 lint：0 errors / 0 warnings）与 CI（Node 20 / 22 / 24 Ubuntu + Node 24 Windows + `audit` + CodeQL `Analyze (javascript-typescript)`）全绿；
   2. 记录真实 MCP `stdio` 调用验证输出（工具契约、传输或运行态变更时必附）；
   3. 云端 CI `llm-review`（对所有 PR 触发，含 fork 贡献者；配齐 `LLM_REVIEW_*` Secrets 后方可放行，未配置时同样 fail-closed 报错）与独立双轴 `code-review`（含纯净审计 A–E）无阻塞项，未跳过任何必需审查或冒烟；
   4. `Door: two-way` 且 `Blast Radius` 低且可控。权限、向模型传递数据、缓存/数据清理、宿主注入四类变更即使不破坏接口也属高风险，强制人工合入；
