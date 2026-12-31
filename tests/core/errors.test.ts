@@ -147,3 +147,8 @@ describe("文本截断", () => {
     expect(redacted).not.toContain("sk-");
   });
 });
+
+it("truncateText 在可保留正文时才加入省略号", () => {
+  expect([1, 2, 3, 4, 5].map((limit) => truncateText("abcdef", limit)))
+    .toEqual(["a", "ab", "abc", "a...", "ab..."]);
+});

@@ -6,7 +6,7 @@ import ts from "typescript";
 import { staticString } from "./ast-utils.mjs";
 
 const ROOT = process.cwd();
-const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets"]);
+const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets", ".stryker-tmp"]);
 const RETIRED_TOKENS = ["degraded_reason", "核心业务功能尚未实现"];
 
 const ARCH_DOC = path.join(ROOT, "docs", "architecture.md");

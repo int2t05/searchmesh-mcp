@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractHostname,
   matchesDomainFilter,
+  normalizeDomainPattern,
   normalizeUrl,
   parseHttpUrl,
 } from "../../src/core/url.js";
@@ -88,4 +89,31 @@ describe("matchesDomainFilter", () => {
     expect(matchesDomainFilter("not-a-url", ["example.com"])).toBe(false);
     expect(matchesDomainFilter("not-a-url", undefined, ["example.com"])).toBe(false);
   });
+});
+
+it("域名模式清理两端点号和空白，忽略无效项", () => {
+  for (const raw of ["  .Example.COM  ", "example.com...", " HTTPS://..Example.com.../x "]) {
+    expect(normalizeDomainPattern(raw)).toBe("example.com");
+  }
+  const invalid = ["...", "", "https://...", "bad host"];
+  for (const raw of invalid) {
+    expect(normalizeDomainPattern(raw)).toBeUndefined();
+  }
+  const include = [...invalid, ".example.com"];
+  const exclude = [...invalid, "private.example.com"];
+  expect(matchesDomainFilter("https://api.example.com", include, exclude)).toBe(true);
+  expect(matchesDomainFilter("https://private.example.com", include, exclude)).toBe(false);
+  expect(matchesDomainFilter("https://badexample.com", include, exclude)).toBe(false);
+  expect(matchesDomainFilter("https://x.undefined", invalid, invalid)).toBe(true);
+  expect(matchesDomainFilter("https://x.undefined", include, invalid)).toBe(false);
+});
+
+it("解析保留原始大小写，归一化只移除非根路径尾斜杠", () => {
+  expect(parseHttpUrl(" \t\n ")).toBeUndefined();
+  expect(parseHttpUrl("  HTTP://Example.COM/A  ")).toBe("HTTP://Example.COM/A");
+  expect(extractHostname("  https://Example.COM/A  ")).toBe("example.com");
+  expect(extractHostname("mailto:name@example.com")).toBeUndefined();
+  expect(normalizeUrl("https://example.com/")).toBe("https://example.com/");
+  expect(normalizeUrl("https://example.com/a/b///?x=1")).toBe("https://example.com/a/b?x=1");
+  expect(normalizeUrl("https://example.com/a/b")).toBe("https://example.com/a/b");
 });
