@@ -2,8 +2,46 @@
  * Search Provider 适配器共享纯函数：参数钳制、时效换算与域名操作符拼装。
  */
 import { FRESHNESS_VALUES, type Freshness } from "../../core/types.js";
-import { normalizeDomainPattern } from "../../core/url.js";
+import { redactAndTruncate } from "../../core/errors.js";
+import { normalizeDomainPattern, parseHttpUrl } from "../../core/url.js";
 
+export function readExtraUrl(raw: unknown, secrets: readonly string[]): string | undefined {
+  if (typeof raw !== "string" || raw.length > 2048) return undefined;
+  return parseHttpUrl(redactAndTruncate(raw, 2048, secrets));
+}
+
+export function extraStrings(raw: unknown, secrets: readonly string[], maxChars = 300): string[] {
+  if (!Array.isArray(raw)) return [];
+  const values: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const value = redactAndTruncate(entry, maxChars, secrets);
+    if (value) values.push(value);
+    if (values.length === 10) break;
+  }
+  return values;
+}
+
+export function extraFields(
+  raw: Record<string, unknown>, keys: readonly string[], secrets: readonly string[],
+): Record<string, string> {
+  const fields: Record<string, string> = {};
+  for (const key of keys) {
+    const entry = raw[key];
+    if (typeof entry !== "string") continue;
+    const text = redactAndTruncate(entry, 500, secrets);
+    if (text) fields[key] = text;
+  }
+  return fields;
+}
+
+export function setSearchParams(endpoint: URL, options: Record<string, string | number | boolean | string[] | undefined>): void {
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) endpoint.searchParams.set(key, Array.isArray(value) ? value.join(",") : String(value));
+  }
+}
+
+export const FULL_CONTENT_MAX_CHARS = 32_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const VALID_FRESHNESS: ReadonlySet<string> = new Set(FRESHNESS_VALUES);
 const SAFE_DOMAIN_PATTERN =

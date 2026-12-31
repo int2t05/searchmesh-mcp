@@ -105,12 +105,12 @@ describe("smoke:live 离线纯逻辑", () => {
     expect(() => {
       validateLiveToolResponse(
         "search",
-        "brave",
+        "duckduckgo",
         {
           ...validSearchPayload,
-          used_providers: ["brave"],
-          results: [{ ...validSearchPayload.results[0], provider: "brave" }],
-          provider_extras: { brave: { note: "unexpected" } },
+          used_providers: ["duckduckgo"],
+          results: [{ ...validSearchPayload.results[0], provider: "duckduckgo" }],
+          provider_extras: { duckduckgo: { note: "unexpected" } },
         },
         [],
       );
