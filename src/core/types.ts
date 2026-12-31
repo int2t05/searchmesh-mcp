@@ -190,7 +190,7 @@ export interface SearchProvider {
   resolvePolicy?(input: ProviderSearchInput, config: SearchMeshConfig): ProviderPolicy;
   getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
-  search(input: ProviderSearchInput, ctx: ProviderContext):  Promise<ProviderSearchBatchResult>;
+  search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchBatchResult>;
 }
 
 export interface FetchProvider {

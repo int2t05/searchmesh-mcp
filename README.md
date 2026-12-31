@@ -52,7 +52,7 @@
 
 ## 渠道限定与命名空间扩展
 
-`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、先脱敏再截断（单字符串上限 `4000` 字符、单源上限 `16384` bytes；超限时附加 `extras_truncated: true`）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
+`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、先脱敏再截断（默认单字符串上限 4000 字符、单源 16 KiB，显式请求全量内容时适配器可申请至多 32000 字符、单源 64 KiB；超限时附加 `extras_truncated: true`）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
 
 - 未传 `providers` 但指定 `provider_options.<id>` 时，对应渠道自动提到本次尝试队首，其余默认源继续作为 fallback。
 - `mode: "free"` 成本护栏优先级高于 `providers` 与 `provider_options`，按量计费源仍按 `skipped_paid` 跳过。
