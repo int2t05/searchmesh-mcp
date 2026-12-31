@@ -172,6 +172,14 @@ export interface ProviderStatus {
   capabilities?: ProviderCapabilities;
 }
 
+export const MAX_PROVIDER_EXTRAS_BYTES = 65_536;
+export const MAX_PROVIDER_TIMEOUT_MS = 120_000;
+
+export interface ProviderPolicy {
+  readonly timeoutMs?: number;
+  readonly maxExtrasBytes?: number;
+}
+
 export interface SearchProvider {
   readonly id: string;
   readonly kind: "search";
@@ -179,14 +187,10 @@ export interface SearchProvider {
   readonly defaultRateLimitQps: number;
   readonly optionsSchema?: z.ZodType<Record<string, unknown>>;
   readonly capabilities?: ProviderCapabilities;
-  readonly maxExtrasBytes?: number;
+  resolvePolicy?(input: ProviderSearchInput, config: SearchMeshConfig): ProviderPolicy;
   getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
-  search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]>;
-  searchWithExtras?(
-    input: ProviderSearchInput,
-    ctx: ProviderContext,
-  ): Promise<ProviderSearchBatchResult>;
+  search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchBatchResult>;
 }
 
 export interface FetchProvider {
@@ -196,7 +200,7 @@ export interface FetchProvider {
   readonly defaultRateLimitQps: number;
   readonly optionsSchema?: z.ZodType<Record<string, unknown>>;
   readonly capabilities?: ProviderCapabilities;
-  readonly maxExtrasBytes?: number;
+  resolvePolicy?(input: ProviderFetchInput, config: SearchMeshConfig): ProviderPolicy;
   getRateLimitQps?(config: SearchMeshConfig): number;
   isConfigured(config: SearchMeshConfig): boolean;
   fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult>;

@@ -23,7 +23,9 @@ import {
   LruTtlCache,
   SlidingWindowRateLimiter,
 } from "./resilience.js";
+import { MAX_PROVIDER_EXTRAS_BYTES, MAX_PROVIDER_TIMEOUT_MS } from "./types.js";
 import type {
+  ProviderPolicy,
   Clock,
   DegradationEntry,
   FetchInput,
@@ -48,6 +50,10 @@ import type {
   SearchResultItem,
 } from "./types.js";
 import { matchesDomainFilter, normalizeUrl } from "./url.js";
+
+function stateKey(provider: SearchProvider | FetchProvider): string {
+  return `${provider.kind}:${provider.id}`;
+}
 
 export interface SearchMeshOptions {
   config: SearchMeshConfig;
@@ -353,22 +359,26 @@ export class SearchMesh {
         providerInput.options = structuredClone(optionsSlice);
       }
 
-      const { signal, dispose } = this.withTimeoutSignal(parentSignal);
+      let dispose: (() => void) | undefined;
       try {
+        const policy = provider.resolvePolicy?.(providerInput, this.config);
+        const request = this.withTimeoutSignal(parentSignal, policy);
+        dispose = request.dispose;
+        const { signal, maxExtrasBytes } = request;
         const result = await provider.fetch(providerInput, this.createProviderContext(signal));
         if (parentSignal?.aborted) {
           // 外部取消优先于晚到结果：释放可能占用的 half_open 探针，不返回结果也不写缓存。
-          this.breaker.recordSuccess(provider.id);
+          this.breaker.recordSuccess(stateKey(provider));
           appendCallerAborted(degraded);
           return emptyFetchOutput(input.url, degraded);
         }
         if (result.content.trim().length === 0) {
-          this.breaker.recordSuccess(provider.id);
+          this.breaker.recordSuccess(stateKey(provider));
           degraded.push({ provider: provider.id, reason: "empty_results" });
           continue;
         }
 
-        this.breaker.recordSuccess(provider.id);
+        this.breaker.recordSuccess(stateKey(provider));
         const maxChars = Math.max(0, input.maxChars);
         const truncated = result.content.length > maxChars;
         const output: FetchOutput = {
@@ -385,7 +395,7 @@ export class SearchMesh {
           const sanitized = sanitizeProviderExtras(
             result.extras,
             this.config.secrets,
-            provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+            maxExtrasBytes,
           );
           if (sanitized !== undefined) {
             output.providerExtras = { [provider.id]: sanitized };
@@ -400,17 +410,17 @@ export class SearchMesh {
       } catch (err) {
         if (parentSignal?.aborted || isSsrfBlockedError(err)) {
           // 外部取消与目标 SSRF 拦截均非上游故障，释放可能占用的 half_open 探针，不污染熔断器。
-          this.breaker.recordSuccess(provider.id);
+          this.breaker.recordSuccess(stateKey(provider));
           degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
           if (parentSignal?.aborted) {
             appendCallerAborted(degraded);
           }
           return emptyFetchOutput(input.url, degraded);
         }
-        this.breaker.recordFailure(provider.id, this.now());
+        this.breaker.recordFailure(stateKey(provider), this.now());
         degraded.push(toDegradationEntry(provider.id, err, this.config.secrets));
       } finally {
-        dispose();
+        dispose?.();
       }
     }
 
@@ -601,15 +611,15 @@ export class SearchMesh {
     input: ProviderSearchInput,
     parentSignal?: AbortSignal,
   ): Promise<SearchInvokeOutcome> {
-    const { signal, dispose } = this.withTimeoutSignal(parentSignal);
+    let dispose: (() => void) | undefined;
     try {
-      const ctx = this.createProviderContext(signal);
-      const batch =
-        provider.searchWithExtras !== undefined
-          ? await provider.searchWithExtras(input, ctx)
-          : { items: await provider.search(input, ctx) };
+      const policy = provider.resolvePolicy?.(input, this.config);
+      const request = this.withTimeoutSignal(parentSignal, policy);
+      dispose = request.dispose;
+      const { signal, maxExtrasBytes } = request;
+      const batch = await provider.search(input, this.createProviderContext(signal));
       const filtered = filterSearchItems(batch.items, input);
-      this.breaker.recordSuccess(provider.id);
+      this.breaker.recordSuccess(stateKey(provider));
       if (filtered.length === 0) {
         return {
           ok: false,
@@ -621,7 +631,7 @@ export class SearchMesh {
         order,
         provider: provider.id,
         items: filtered,
-        maxExtrasBytes: provider.maxExtrasBytes ?? DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+        maxExtrasBytes,
       };
       if (batch.extras !== undefined) {
         outcome.extras = batch.extras;
@@ -629,27 +639,35 @@ export class SearchMesh {
       return outcome;
     } catch (err) {
       if (parentSignal?.aborted || isSsrfBlockedError(err)) {
-        this.breaker.recordSuccess(provider.id);
+        this.breaker.recordSuccess(stateKey(provider));
       } else {
-        this.breaker.recordFailure(provider.id, this.now());
+        this.breaker.recordFailure(stateKey(provider), this.now());
       }
       return {
         ok: false,
         degraded: toDegradationEntry(provider.id, err, this.config.secrets),
       };
     } finally {
-      dispose();
+      dispose?.();
     }
   }
 
-  private withTimeoutSignal(parentSignal?: AbortSignal): {
+  private withTimeoutSignal(parentSignal?: AbortSignal, policy: ProviderPolicy = {}): {
+    maxExtrasBytes: number;
     signal: AbortSignal;
     dispose: () => void;
   } {
-    return createTimeoutSignal(
-      parentSignal ?? new AbortController().signal,
+    const { timeoutMs = 0, maxExtrasBytes = DEFAULT_MAX_PROVIDER_EXTRAS_BYTES } = policy;
+    const timeout = Math.max(
       this.config.requestTimeoutMs,
+      Number.isFinite(timeoutMs) ? Math.min(timeoutMs, MAX_PROVIDER_TIMEOUT_MS) : 0,
     );
+    return {
+      ...createTimeoutSignal(parentSignal ?? new AbortController().signal, timeout),
+      maxExtrasBytes: Number.isFinite(maxExtrasBytes)
+        ? Math.min(maxExtrasBytes, MAX_PROVIDER_EXTRAS_BYTES)
+        : DEFAULT_MAX_PROVIDER_EXTRAS_BYTES,
+    };
   }
 
   private getEffectiveRateLimitQps(provider: SearchProvider | FetchProvider): number {
@@ -673,17 +691,17 @@ export class SearchMesh {
 
     const currentNow = this.now();
     // 先判 open 再检查限流，最后才调用 canRequest，避免限流跳过时误占 half_open 单探针。
-    if (this.breaker.getState(provider.id, currentNow) === "open") {
+    if (this.breaker.getState(stateKey(provider), currentNow) === "open") {
       degraded.push({ provider: provider.id, reason: "circuit_open" });
       return false;
     }
 
-    if (!this.rateLimiter.tryAcquire(provider.id, this.getEffectiveRateLimitQps(provider), currentNow)) {
+    if (!this.rateLimiter.tryAcquire(stateKey(provider), this.getEffectiveRateLimitQps(provider), currentNow)) {
       degraded.push({ provider: provider.id, reason: "rate_limited" });
       return false;
     }
 
-    if (!this.breaker.canRequest(provider.id, currentNow)) {
+    if (!this.breaker.canRequest(stateKey(provider), currentNow)) {
       degraded.push({ provider: provider.id, reason: "circuit_open" });
       return false;
     }
@@ -707,7 +725,7 @@ export class SearchMesh {
     currentNow: number,
   ): ProviderStatus {
     const configured = provider.isConfigured(this.config);
-    const circuitState = this.breaker.getState(provider.id, currentNow);
+    const circuitState = this.breaker.getState(stateKey(provider), currentNow);
     const status: ProviderStatus = {
       id: provider.id,
       kind: provider.kind,

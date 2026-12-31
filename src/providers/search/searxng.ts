@@ -11,6 +11,7 @@ import {
 } from "../../core/http.js";
 import type {
   ProviderContext,
+  ProviderSearchBatchResult,
   ProviderSearchInput,
   ProviderSearchItem,
   SearchMeshConfig,
@@ -28,7 +29,7 @@ export function createSearxngSearchProvider(): SearchProvider {
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.searxngBaseUrl?.trim());
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
+    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchBatchResult> {
       const rawBaseUrl = ctx.config.searxngBaseUrl?.trim();
       if (!rawBaseUrl) {
         throw new ProviderError("missing_key", "searxng base URL is not configured");
@@ -91,7 +92,7 @@ export function createSearxngSearchProvider(): SearchProvider {
         }
       }
 
-      return items;
+      return { items };
     },
   };
 }

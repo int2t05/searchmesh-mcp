@@ -52,7 +52,7 @@
 
 ## 渠道限定与命名空间扩展
 
-`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、先脱敏再截断（单字符串上限 `4000` 字符、单源上限 `16384` bytes；超限时附加 `extras_truncated: true`）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
+`web_search` 与 `web_fetch` 均支持可选的 `providers`（单次限定渠道与顺序）和按 Provider ID 分命名空间的强类型 `provider_options`，响应中经白名单校验、先脱敏再截断（默认单字符串上限 4000 字符、单源 16 KiB，显式请求全量内容时适配器可申请至多 32000 字符、单源 64 KiB；超限时附加 `extras_truncated: true`）后按需返回 `provider_extras`；`providers_status` 会为支持扩展的渠道返回 `capabilities`。
 
 - 未传 `providers` 但指定 `provider_options.<id>` 时，对应渠道自动提到本次尝试队首，其余默认源继续作为 fallback。
 - `mode: "free"` 成本护栏优先级高于 `providers` 与 `provider_options`，按量计费源仍按 `skipped_paid` 跳过。
@@ -89,10 +89,15 @@
 | Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date` | `request_id`、`search_time_ms`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
 | Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（按需 `raw_content`、`favicon`） |
 | Search · `deepseek` | `summary` | `ori_question`、`localization`、`need_content` | `items`（`rerank_score`、`summary`，按需 `content`） |
+
+Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+
+| 能力 / Provider | 默认平衡档 | 支持的 `provider_options.<id>` | 返回的 `provider_extras.<id>` |
+| --- | --- | --- | --- |
 | Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`、`max_age`、`mobile`、`proxy`、`location`、`remove_base64_images`、`block_ads` | `metadata`；按请求 `formats` 返回 `html`、`raw_html`、`links`、`summary` |
 | Fetch · `jina` | `metadata` | `return_format`、`engine`、`target_selector`、`remove_selector`、`wait_for_selector`、`with_links_summary`、`with_images_summary`、`with_generated_alt`、`retain_images`、`cache_tolerance`、`no_cache`、`timeout` | `description`、`published_time`、`usage`；仅在 `return_format: "html"` 时返回 `html` |
 
-`brave`、`searxng`、`duckduckgo`、`readability` 与 `deepseek` Fetch 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
+Fetch 中的 `readability` 与 `deepseek` 无额外选项或扩展字段。完整字段取值范围与缓存/截断规则见 [docs/architecture.md](docs/architecture.md) 与 [ADR 0004](docs/adr/0004-provider-options-and-extras-namespace.md)。
 
 ## 默认优先级与环境变量
 

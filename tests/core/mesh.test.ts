@@ -43,7 +43,7 @@ function makeSearchProvider(options: {
     costTier: options.costTier ?? "free_key",
     defaultRateLimitQps: options.qps ?? 10,
     isConfigured: () => options.configured ?? true,
-    search: options.handler,
+    search: async (input, ctx) => ({ items: await options.handler(input, ctx) }),
   };
 }
 
@@ -1047,7 +1047,7 @@ describe("SearchMesh", () => {
       isConfigured: () => true,
       search: (_input, ctx) => {
         observedNow = ctx.now?.();
-        return Promise.resolve([{ title: "Hit", url: "https://example.com", snippet: "ok" }]);
+        return Promise.resolve({ items: [{ title: "Hit", url: "https://example.com", snippet: "ok" }] });
       },
     });
 
@@ -1698,8 +1698,8 @@ describe("SearchMesh", () => {
         handler: () => Promise.resolve([]),
       }),
       optionsSchema: exaSchema,
-      maxExtrasBytes: 180,
-      searchWithExtras: (input) => {
+      resolvePolicy: () => ({ maxExtrasBytes: 180 }),
+      search: (input) => {
         exaCalls += 1;
         if (input.query === "no-extras") {
           return Promise.resolve({
@@ -1721,7 +1721,7 @@ describe("SearchMesh", () => {
         id: "tavily",
         handler: () => Promise.resolve([]),
       }),
-      searchWithExtras: (input) => {
+      search: (input) => {
         if (input.query === "empty-fail") {
           return Promise.resolve({ items: [], extras: { answer: "must be dropped" } });
         }
@@ -1931,8 +1931,8 @@ describe("SearchMesh", () => {
     const registry = new ProviderRegistry();
     registry.registerSearch({
       ...makeSearchProvider({ id: "exa", handler: () => Promise.resolve([]) }),
-      maxExtrasBytes: 180,
-      searchWithExtras: (input) => {
+      resolvePolicy: () => ({ maxExtrasBytes: 180 }),
+      search: (input) => {
         if (input.query === "partial-empty-title") {
           return Promise.resolve({
             items: [
@@ -1989,7 +1989,7 @@ describe("SearchMesh", () => {
     });
     registry.registerSearch({
       ...makeSearchProvider({ id: "tavily", handler: () => Promise.resolve([]) }),
-      searchWithExtras: () =>
+      search: () =>
         Promise.resolve({
           items: [
             { title: "Shared From Tavily", url: "https://shared.example.com/page/", snippet: "t0" },
@@ -2254,4 +2254,59 @@ describe("SearchMesh", () => {
     expect(fImplicit.cacheHit).toBe(false);
     expect(fetchOrder).toEqual(["jina", "firecrawl", "jina", "jina"]);
   });
+});
+
+it("Search 和 Fetch 同名时隔离限流与熔断", async () => {
+  const registry = new ProviderRegistry();
+  registry.registerSearch(makeSearchProvider({
+    id: "deepseek", qps: 1, handler: () => Promise.reject(new Error("offline")),
+  }));
+  registry.registerFetch(makeFetchProvider({
+    id: "deepseek", qps: 1, handler: ({ url }) =>
+      Promise.resolve({ url, finalUrl: url, title: "ok", content: "ok" }),
+  }));
+  const mesh = new SearchMesh({ config: createConfig(), registry, now: () => 0, failureThreshold: 1 });
+  await mesh.search({ query: "q", mode: "fallback", maxResults: 1 });
+  expect(mesh.getProvidersStatus("search")[0]?.circuitState).toBe("open");
+  expect(mesh.getProvidersStatus("fetch")[0]?.circuitState).toBe("closed");
+  const fetched = await mesh.fetch({ url: "https://example.com", mode: "fallback", format: "text", maxChars: 100 });
+  expect(fetched.usedProviders).toEqual(["deepseek"]);
+});
+
+it.each([
+  [10_000, undefined, 10_000, 4000, 16_384],
+  [10_000, 200_000, 120_000, 32_000, 65_536],
+  [150_000, 200_000, 150_000, 32_000, 65_536],
+] as const)("环境 %i 与策略 %s 共同约束单次超时和脱敏载荷", async (requestTimeoutMs, hint, timeout, chars, bytes) => {
+  vi.useFakeTimers();
+  try {
+    const registry = new ProviderRegistry();
+    const value = "x".repeat(chars - 7) + "sk-super-secret-key";
+    registry.registerSearch({
+      ...makeSearchProvider({ id: "exa", handler: () => Promise.resolve([]) }),
+      resolvePolicy: () => hint === undefined ? {} : { timeoutMs: hint, maxExtrasBytes: 100_000 },
+      search: ({ query }, { signal }) => {
+        vi.advanceTimersByTime(timeout - 1);
+        expect(signal.aborted).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(signal.aborted).toBe(true);
+        return Promise.resolve({
+          items: [{ title: "ok", url: "https://example.com", snippet: "hit" }],
+          extras: query === "single" ? { value } : { fields: Array<string>(6).fill("x".repeat(chars)) },
+        });
+      },
+    });
+    const mesh = new SearchMesh({ registry, config: createConfig({ requestTimeoutMs }) });
+    const search = (query: string) => mesh.search({ query, maxResults: 1, mode: "fallback" });
+    const single = (await search("single")).providerExtras?.["exa"]?.["value"];
+    expect(single).toHaveLength(chars);
+    expect(single).not.toContain("sk-");
+    const many = (await search("many")).providerExtras?.["exa"];
+    expect(many?.["extras_truncated"]).toBe(true);
+    const size = Buffer.byteLength(JSON.stringify(many));
+    expect(size).toBeLessThanOrEqual(bytes);
+    expect(size).toBeGreaterThan(bytes / 2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -7,6 +7,7 @@ import { assertHtmlParseLength, assertHttpOk, readResponseTextWithLimit } from "
 import type {
   Freshness,
   ProviderContext,
+  ProviderSearchBatchResult,
   ProviderSearchInput,
   ProviderSearchItem,
   SearchProvider,
@@ -84,7 +85,7 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
     isConfigured(): boolean {
       return true;
     },
-    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchItem[]> {
+    async search(input: ProviderSearchInput, ctx: ProviderContext): Promise<ProviderSearchBatchResult> {
       const endpoint = new URL(DUCKDUCKGO_HTML_ENDPOINT);
       endpoint.searchParams.set(
         "q",
@@ -162,7 +163,7 @@ export function createDuckduckgoSearchProvider(): SearchProvider {
         }
       }
 
-      return items;
+      return { items };
     },
   };
 }

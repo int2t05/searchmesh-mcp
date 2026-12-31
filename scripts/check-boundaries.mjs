@@ -146,7 +146,7 @@ function selfTest() {
 const layers = [
   ["meta", "types"],
   ["errors", "url", "ip"],
-  ["http", "config"],
+  ["http", "config", "schema"],
 ];
 const levels = new Map(layers.flatMap((names, level) =>
   names.map(name => ["src/core/" + name + ".ts", level])

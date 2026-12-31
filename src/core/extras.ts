@@ -3,6 +3,7 @@
  */
 import { redactSecrets, truncateText } from "./errors.js";
 import { isPlainObject } from "./http.js";
+import { isForbiddenOptionKey } from "./schema.js";
 import type { ProviderOptionsMap } from "./types.js";
 import { compareCodeUnits } from "./url.js";
 
@@ -10,7 +11,6 @@ export const DEFAULT_MAX_PROVIDER_EXTRAS_BYTES = 16_384;
 export const DEFAULT_MAX_EXTRAS_STRING_LENGTH = 4_000;
 
 const TRUNCATION_FLAG_KEY = "extras_truncated";
-const FORBIDDEN_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function shrinkString(text: string): string {
   if (text.length <= 4) {
@@ -30,7 +30,7 @@ function canonicalizeValue(value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     const keys = Object.keys(value)
-      .filter((key) => !FORBIDDEN_OPTION_KEYS.has(key))
+      .filter((key) => !isForbiddenOptionKey(key))
       .sort(compareCodeUnits);
     for (const key of keys) {
       const entry = value[key];
@@ -41,40 +41,6 @@ function canonicalizeValue(value: unknown): unknown {
     return out;
   }
   return value;
-}
-
-export function findForbiddenOptionKey(
-  value: unknown,
-  seen = new WeakSet(),
-): string | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-  if (seen.has(value)) {
-    return undefined;
-  }
-  seen.add(value);
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findForbiddenOptionKey(item, seen);
-      if (found !== undefined) {
-        return found;
-      }
-    }
-    return undefined;
-  }
-
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_OPTION_KEYS.has(key)) {
-      return key;
-    }
-    const found = findForbiddenOptionKey((value as Record<string, unknown>)[key], seen);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
 export function canonicalizeProviderOptions(options?: ProviderOptionsMap): string {
@@ -129,7 +95,7 @@ function sanitizeValue(value: unknown, state: SanitizeState): unknown {
 
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
-      if (FORBIDDEN_OPTION_KEYS.has(key)) {
+      if (isForbiddenOptionKey(key)) {
         continue;
       }
       const sanitized = sanitizeValue((value as Record<string, unknown>)[key], state);
@@ -245,7 +211,10 @@ export function sanitizeProviderExtras(
   const effectiveMaxBytes = Math.max(0, maxBytes);
   const state: SanitizeState = {
     secrets,
-    maxStringLength: Math.min(DEFAULT_MAX_EXTRAS_STRING_LENGTH, effectiveMaxBytes),
+    maxStringLength: Math.min(
+      effectiveMaxBytes > DEFAULT_MAX_PROVIDER_EXTRAS_BYTES ? 32_000 : DEFAULT_MAX_EXTRAS_STRING_LENGTH,
+      effectiveMaxBytes,
+    ),
     seen: new WeakSet(),
     truncated: false,
   };

@@ -22,7 +22,7 @@ flowchart LR
 
 上图表示运行时调用。源码依赖遵循 [ADR 0005](adr/0005-five-domain-boundaries-and-deep-mesh.md) 的五域单向 DAG，箭头从引用者指向依赖。
 
-1. **Foundation** 只依赖更低层。L2（`http/config`）→ L1（`errors/url/ip`）→ L0（`meta/types`），允许 L2 直接引用 L0。
+1. **Foundation** 只依赖更低层。L2（`http/config/schema`）→ L1（`errors/url/ip`）→ L0（`meta/types`），允许 L2 直接引用 L0。
 2. **Shell** 包含入口与服务端，其他域禁止导入这两个文件。仅 `server.ts` 可装配默认 Provider 与网络、配置和编排实现；检查器拦截其他文件同时引用 `providers/`、`config`、`proxy`、`ssrf`、`mesh` 中任意 3 类及以上模块。
 3. **Orchestration** 跨域只依赖底座，经注入接收 Provider、出站请求和入口 URL 校验，禁止导入适配器或网络实现。
 4. **Adapters** 只依赖底座中除 `config` 外的模块；直连抓取仅放行 `readability.ts` 从 `src/core/ssrf.ts` 具名导入 `ssrfSafeFetch`，默认注册表工厂 `src/providers/index.ts` 仅放行从 `src/core/registry.ts` 具名导入 `ProviderRegistry`（二者均禁再导出）。Search 与 Fetch 不互引，同类实现不互引，仅允许各级索引汇集下级模块及同目录复用 `search/shared.ts` 或 `fetch/text.ts`。
@@ -49,7 +49,7 @@ flowchart LR
 - **成本护栏优先**：`mode: "free"` 优先级高于 `providers` 与 `provider_options`，`pay_per_use` 源仍以 `skipped_paid` 跳过。
 - **强类型校验与防污染**：`provider_options` 为 strict 对象，拒绝未知 **Provider** ID、未声明 `optionsSchema` 的源、未知嵌套键以及 `__proto__` / `constructor` / `prototype`。
 - **缓存隔离**：搜索与抓取缓存键同时纳入归一化后的 `providers`（区分省略与显式传入）、未传 `providers` 时 `provider_options` 的顶层声明顺序，以及递归键排序、剔除 `undefined` 的规范化 `provider_options`，保证默认调用、不同置顶顺序与不同选项互不串缓存，仅内部键序不同的等价选项复用缓存。
-- **脱敏与体积上限**：`provider_extras` 经各适配器白名单窄化（并先脱敏再按字段截断）后，核心层按过滤/切片后的最终 `results` 归一化 URL 对齐 `provider_extras.<id>.items`（丢弃未入围项；`items` 为空时移除该键，渠道或全体均无有效内容时省略），再统一执行先脱敏再截断（单字符串上限 `4000` 字符）与单 **Provider** UTF-8 JSON 字节上限（默认 `16384` bytes，适配器可通过 `maxExtrasBytes` 覆盖）；触发截断时附加 `extras_truncated: true`（依次缩减最长字符串、最长数组、最大顶层键）。
+- **脱敏与体积上限**：`provider_extras` 经各适配器白名单窄化（并先脱敏再按字段截断）后，核心层按过滤/切片后的最终 `results` 归一化 URL 对齐 `provider_extras.<id>.items`（丢弃未入围项；`items` 为空时移除该键，渠道或全体均无有效内容时省略），再统一执行先脱敏再截断（默认单字符串上限 4000 字符，放宽预算后最多 32000 字符）与单 **Provider** UTF-8 JSON 字节上限（默认 16 KiB，仅显式请求全量载荷时由适配器申请放宽，硬顶 64 KiB）；触发截断时附加 `extras_truncated: true`（依次缩减最长字符串、最长数组、最大顶层键）。
 - **默认平衡档**：默认开启高信噪比、低成本的特色输出（如 Exa `highlights`、Tavily `search_depth: "basic"`、DeepSeek Search 内置 `summary`、Firecrawl 与 Jina 元数据），关闭高成本或高噪音载荷（如 Exa `summary`/`text`、`advanced`、`raw_content`、`need_content`、`html`/`rawHtml`）。
 
 | 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
@@ -57,14 +57,21 @@ flowchart LR
 | Search · `exa` | `highlights`（`maxCharacters: 400`） | `type`、`category`、`highlights`、`highlights_max_chars`（`100–2000`）、`summary`、`text`、`max_age_hours`（`-1–8760`）、`end_published_date` | `request_id`、`search_time_ms`、`output`（`content`、`grounding`）、`items`（`url`、`author`、`summary`、`highlights`；`text` 仅在 `text: true` 时返回） |
 | Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`（`1–5`）、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`（显式日期优先于 `freshness`）、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（`url`；`raw_content` 仅在启用 `include_raw_content` 时返回，`favicon` 仅在 `include_favicon: true` 时返回） |
 | Search · `deepseek` | `summary`（不默认请求正文） | `ori_question`、`localization`、`need_content` | `items`（`url`、`rerank_score`、`summary`；`content` 仅在 `need_content: true` 时返回） |
+
+Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+
+| 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
+| --- | --- | --- | --- |
 | Fetch · `firecrawl` | `formats:markdown`、`metadata`（请求其他格式时仍附带 `markdown`） | `formats`（`markdown` / `html` / `rawHtml` / `links` / `summary`）、`only_main_content`、`include_tags`、`exclude_tags`、`wait_for`（`0–30000`）、`max_age`、`mobile`、`proxy`（`basic` / `enhanced` / `auto`）、`location`（`country`、`languages`）、`remove_base64_images`、`block_ads` | `metadata`（`title`、`description`、`language`、`source_url`、`status_code`、`og_title`、`og_description`、`error`）；`html`、`raw_html`、`links`、`summary` 仅在 `formats` 显式请求时返回 |
 | Fetch · `jina` | `metadata` | `return_format`（`markdown` / `text` / `html`）、`engine`（`direct` / `browser` / `cf-browser-rendering` / `readerlm-v2`）、`target_selector`、`remove_selector`、`wait_for_selector`（均拒 CR/LF/NUL）、`with_links_summary`（`boolean \| "all"`）、`with_images_summary`、`with_generated_alt`、`retain_images`（`all` / `none` / `alt`）、`cache_tolerance`（`0–86400`）、`no_cache`、`timeout`（`1–180`） | `description`、`published_time`、`usage`（`tokens`）；`html` 仅在 `return_format: "html"` 时返回 |
 
-`brave`、`searxng`、`duckduckgo`、`readability` 以及 `deepseek` Fetch（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
+Fetch 中的 `readability` 与 `deepseek`（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
 
 ## 模块与窄接口（Seam）
 
-- **`SearchProvider` / `FetchProvider`**：统一扩展契约。每个适配器声明静态元数据（`id`、`kind`、`costTier`、默认 `rateLimitQps`、`isConfigured(config)`，以及可选的 `optionsSchema`、`capabilities`、`maxExtrasBytes`）与执行方法（`search(input, ctx)` 及可选的 `searchWithExtras(input, ctx)` / `fetch(input, ctx)`），接收注入的 `fetch` 与 `AbortSignal` 以保持可测。
+- **`SearchProvider` / `FetchProvider`** 声明元数据、可选的 `optionsSchema` 与 `capabilities`，接收注入的 `fetch` 与 `AbortSignal`。搜索只调用 `search(input, ctx)`，统一返回 `{ items, extras? }`。抓取调用 `fetch(input, ctx)`。
+- **请求策略** 由可选纯函数 `resolvePolicy(input, config)` 根据已校验的单源选项声明。核心将 `timeoutMs` 建议值封顶于 120000 毫秒，再与环境配置（默认 10000 毫秒）取较大值。入口 URL 校验使用环境超时。单源 `maxExtrasBytes` 仅影响当次扩展输出。
+- **`src/core/schema.ts`** 在底座提供选项禁键检查与共享 JSON Schema 校验。根必须为普通对象，根与嵌套对象、数组均计入 6 层限制，序列化后最多 8192 个 UTF-8 字节。任意层拒绝 `__proto__`、`constructor`、`prototype`。
 - **`ProviderRegistry`**：按 `id` 注册内置适配器，并按配置顺序输出候选列表。新增内置 **Provider** 只需新增实现文件并在注册表登记，不改动路由器或工具壳。
 - **`src/core/request.ts`**：`SearchMesh` 的内部纯模块，负责请求源规范化、选项校验、候选筛选、缓存键构造与搜索扩展结果对齐。
 - **`Router`**：负责 `fallback` / `fuse` / `free` 执行编排：
@@ -73,7 +80,7 @@ flowchart LR
   - `free`：排除 `pay_per_use` **Provider**（如 `deepseek`），按剩余顺序执行 `fallback`。
 - **`Resilience`**：依据 [ADR 0002](adr/0002-zero-native-dependency-memory-state.md)，全部纯内存实现：
   - LRU + TTL 缓存（search 与 fetch 共享 `SEARCHMESH_CACHE_MAX_ENTRIES` 总上限，按规范化请求键缓存成功结果，不缓存瞬时错误）。
-  - 每 **Provider** 滑动窗口限流（如 DeepSeek 默认 5 QPS；`jina` 无 Key 1 QPS，配置 `JINA_API_KEY` 后 5 QPS）。
+  - 滑动窗口限流和熔断均按 `${kind}:${id}` 分键，Search 与 Fetch 互不占用额度或触发对方熔断（DeepSeek 各自默认 5 QPS；`jina` 无 Key 1 QPS，配置 `JINA_API_KEY` 后 5 QPS）。
   - 连续失败熔断（默认连续失败 3 次开启冷却 60 秒，冷却结束后半开试探）。
 - **`Config`**：集中读取环境变量与默认值，严禁在适配器或日志中散落 `process.env` 读取或输出密钥。
 

@@ -826,7 +826,8 @@ function extractArchExtrasAllowed(archContent) {
   const section = extractSection(archContent, "## 命名空间扩展契约与默认平衡档");
   if (section === null) return null;
   const allowed = new Set();
-  for (const cells of readMarkdownTableRows(section)) {
+  const tables = stripFencedCode(section).split(/\r?\n\s*\r?\n/);
+  for (const cells of tables.flatMap(readMarkdownTableRows)) {
     const match = /^(Search|Fetch)\s*·\s*`([a-z0-9_-]+)`$/.exec(cells[0]);
     if (!match) continue;
     const extrasCell = cells[3] ?? "";

@@ -152,7 +152,7 @@ describe("exa search provider", () => {
 
     const provider = createExaSearchProvider();
     const ctx = makeContext(fetchMock, { EXA_API_KEY: secret });
-    const items = await provider.search(
+    const { items } = await provider.search(
       {
         query: "mcp search",
         maxResults: 3,
@@ -249,7 +249,7 @@ describe("exa search provider", () => {
       ),
     );
     const provider = createExaSearchProvider();
-    const items = await provider.search(
+    const { items } = await provider.search(
       { query: "edge", maxResults: 5 },
       makeContext(fetchMock, { EXA_API_KEY: "k" }),
     );
@@ -324,7 +324,7 @@ describe("tavily search provider", () => {
 
     const provider = createTavilySearchProvider();
     const ctx = makeContext(fetchMock, { TAVILY_API_KEY: secret });
-    const items = await provider.search(
+    const { items } = await provider.search(
       {
         query: "typescript mcp",
         maxResults: 1,
@@ -408,7 +408,7 @@ describe("tavily search provider", () => {
         }),
       ),
     );
-    const edgeItems = await provider.search(
+    const { items: edgeItems } = await provider.search(
       { query: "edge", maxResults: Number.NaN, freshness: "decade" as unknown as Freshness },
       makeContext(edgeFetch, { TAVILY_API_KEY: secret }),
     );
@@ -455,7 +455,7 @@ describe("brave search provider", () => {
 
     const provider = createBraveSearchProvider();
     const ctx = makeContext(fetchMock, { BRAVE_API_KEY: secret });
-    const items = await provider.search(
+    const { items } = await provider.search(
       { query: "brave api", maxResults: 2, freshness: "year" },
       ctx,
     );
@@ -539,13 +539,13 @@ describe("brave search provider", () => {
         { query: "none", maxResults: 5 },
         makeContext(() => Promise.resolve(jsonResponse({})), { BRAVE_API_KEY: secret }),
       ),
-    ).toEqual([]);
+    ).toEqual({ items: [] });
     expect(
       await provider.search(
         { query: "none", maxResults: 5 },
         makeContext(() => Promise.resolve(jsonResponse({ web: {} })), { BRAVE_API_KEY: secret }),
       ),
-    ).toEqual([]);
+    ).toEqual({ items: [] });
 
     await expect(
       provider.search(
@@ -590,7 +590,7 @@ describe("brave search provider", () => {
         }),
       ),
     );
-    const edgeItems = await provider.search(
+    const { items: edgeItems } = await provider.search(
       { query: "edge", maxResults: Number.NaN, freshness: "invalid" as unknown as Freshness },
       makeContext(edgeFetch, { BRAVE_API_KEY: secret }),
     );
@@ -668,7 +668,7 @@ describe("deepseek search provider", () => {
 
     const provider = createDeepseekSearchProvider();
     const ctx = makeContext(fetchMock, { DEEPSEEK_API_KEY: secret });
-    const items = await provider.search({ query: "deepseek search", maxResults: 80 }, ctx);
+    const { items } = await provider.search({ query: "deepseek search", maxResults: 80 }, ctx);
 
     const [url, init] = required(fetchMock.mock.calls[0]);
     expect(url).toBe("https://api.deepseek.com/v1/tools/search");
@@ -795,7 +795,7 @@ describe("deepseek search provider", () => {
         }),
       ),
     );
-    const edgeItems = await provider.search(
+    const { items: edgeItems } = await provider.search(
       { query: "edge", maxResults: Number.NaN },
       makeContext(edgeFetch, { DEEPSEEK_API_KEY: secret }),
     );
@@ -841,7 +841,7 @@ describe("searxng search provider", () => {
 
     const provider = createSearxngSearchProvider();
     const ctx = makeContext(fetchMock, { SEARXNG_BASE_URL: "https://search.local/" });
-    const items = await provider.search(
+    const { items } = await provider.search(
       {
         query: "self hosted",
         maxResults: 2,
@@ -916,7 +916,7 @@ describe("searxng search provider", () => {
       ),
     ).rejects.toMatchObject({ reason: "invalid_response" });
 
-    const edgeItems = await provider.search(
+    const { items: edgeItems } = await provider.search(
       { query: "edge", maxResults: Number.NaN, freshness: "decade" as unknown as Freshness },
       makeContext(
         () =>
@@ -1000,8 +1000,8 @@ describe("duckduckgo search provider", () => {
 
     const fetchMock = vi.fn<FetchLike>(() => Promise.resolve(htmlResponse(html)));
     const ctx = makeContext(fetchMock);
-    const items = await provider.search({ query: "node mcp", maxResults: 2 }, ctx);
-    const allItems = await provider.search({ query: "node mcp", maxResults: Number.NaN }, ctx);
+    const { items } = await provider.search({ query: "node mcp", maxResults: 2 }, ctx);
+    const { items: allItems } = await provider.search({ query: "node mcp", maxResults: Number.NaN }, ctx);
     expect(allItems).toHaveLength(3);
     expect(allItems[2]).toEqual({
       title: "Third Title",
@@ -1087,7 +1087,7 @@ describe("duckduckgo search provider", () => {
       ),
     ).rejects.toMatchObject({ reason: "http_error", statusCode: 200 });
 
-    const normalCaptchaTopic = await provider.search(
+    const { items: normalCaptchaTopic } = await provider.search(
       { query: "what is captcha", maxResults: 5 },
       makeContext(() =>
         Promise.resolve(
