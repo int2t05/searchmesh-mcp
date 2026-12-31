@@ -58,6 +58,11 @@ function selfTest() {
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = s; export { leak }'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default { s }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s.foo'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s["foo"]'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export default { ...s }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = [...[s]]'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = `${s}`'],
     ["env", "server.ts", "process.env"],
     ["env", "core/proxy.ts", 'process["env"]'],
     ["env", "core/proxy.ts", 'process["en" + "v"]'],
@@ -102,6 +107,7 @@ function selfTest() {
     [search, 'import "./shared.js"'],
     ["providers/search/index.ts", 'import "./a.js"'],
     ["providers/fetch/readability.ts", safe],
+    ["providers/fetch/readability.ts", `${safe}; export class R { run() { return ssrfSafeFetch; } }`],
     ["providers/fetch/readability.ts", 'import { ssrfSafeFetch as other } from "./text.js"; export { other }'],
     ["providers/index.ts", 'import { ProviderRegistry } from "../core/registry.js"'],
     ["core/config.ts", 'import { env } from "node:process"; void env; void process.env'],
@@ -209,6 +215,8 @@ function forbiddenEdge(from, to, node) {
       return target !== source && target !== "foundation" && source;
     case "adapter":
       return !adapterEdge(from, to, node) && source;
+    default:
+      return false;
   }
 }
 
@@ -295,11 +303,22 @@ function exprContainsGuardedLocal(expr, locals) {
     return unwrapped.properties.some((prop) => {
       if (ts.isShorthandPropertyAssignment(prop)) return locals.has(prop.name.text);
       if (ts.isPropertyAssignment(prop)) return exprContainsGuardedLocal(prop.initializer, locals);
+      if (ts.isSpreadAssignment(prop)) return exprContainsGuardedLocal(prop.expression, locals);
       return false;
     });
   }
   if (ts.isArrayLiteralExpression(unwrapped)) {
-    return unwrapped.elements.some((el) => exprContainsGuardedLocal(el, locals));
+    return unwrapped.elements.some((el) =>
+      ts.isSpreadElement(el)
+        ? exprContainsGuardedLocal(el.expression, locals)
+        : exprContainsGuardedLocal(el, locals),
+    );
+  }
+  if (ts.isPropertyAccessExpression(unwrapped) || ts.isElementAccessExpression(unwrapped)) {
+    return exprContainsGuardedLocal(unwrapped.expression, locals);
+  }
+  if (ts.isTemplateExpression(unwrapped)) {
+    return unwrapped.templateSpans.some((span) => exprContainsGuardedLocal(span.expression, locals));
   }
   return false;
 }

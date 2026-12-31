@@ -6,14 +6,24 @@ import ts from "typescript";
 import { staticString } from "./ast-utils.mjs";
 
 const ROOT = process.cwd();
-const IGNORE_DIRS = new Set([".git", "node_modules", "dist", "coverage", "release-assets", ".stryker-tmp"]);
+const IGNORE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "coverage",
+  "release-assets",
+  ".stryker-tmp",
+  "reports",
+]);
 const RETIRED_TOKENS = ["degraded_reason", "核心业务功能尚未实现"];
 
 const ARCH_DOC = path.join(ROOT, "docs", "architecture.md");
 const CONFIG_FILE = path.join(ROOT, "src", "core", "config.ts");
+const EXTRAS_FILE = path.join(ROOT, "src", "core", "extras.ts");
 const META_FILE = path.join(ROOT, "src", "core", "meta.ts");
 const PACKAGE_JSON = path.join(ROOT, "package.json");
 const SERVER_FILE = path.join(ROOT, "src", "server.ts");
+const SMOKE_LIVE_FILE = path.join(ROOT, "scripts", "smoke-live.mjs");
 const ADR_DIR = path.join(ROOT, "docs", "adr");
 const ADR_README = path.join(ADR_DIR, "README.md");
 const TESTS_DIR = path.join(ROOT, "tests");
@@ -305,21 +315,31 @@ function unwrapEachCall(node) {
   return null;
 }
 
+/** @param {ts.Node} node */
+function unwrapBoundCallee(node) {
+  const unwrapped = ts.skipOuterExpressions(node);
+  if (!ts.isCallExpression(unwrapped)) return null;
+  const member = getMemberAccess(unwrapped.expression);
+  return member !== null && member.name === "bind" ? member.target : null;
+}
+
 /** @param {ts.Expression} callee */
 function isOptionTestCallee(callee) {
-  const cur = ts.skipOuterExpressions(callee);
-  if (ts.isIdentifier(cur) && TEST_OPTION_CALLEES.has(cur.text)) return true;
-  // 剥离 .only / .concurrent / .each(...) 链式包装，覆盖 it.each([1])("x", { skip: true }, fn) 等选项对象。
-  let member = getMemberAccess(cur) ?? unwrapEachCall(cur);
-  while (member !== null) {
-    if (member.name !== "only" && member.name !== "concurrent" && member.name !== "each") {
+  let cur = ts.skipOuterExpressions(callee);
+  // 剥离 .call / .apply / .bind(...) / .only / .concurrent / .each(...) 链式包装，覆盖选项对象写法。
+  for (;;) {
+    if (ts.isIdentifier(cur) && TEST_OPTION_CALLEES.has(cur.text)) return true;
+    const boundTarget = unwrapBoundCallee(cur);
+    if (boundTarget !== null) {
+      cur = ts.skipOuterExpressions(boundTarget);
+      continue;
+    }
+    const member = getMemberAccess(cur) ?? unwrapEachCall(cur);
+    if (member === null || !TEST_CHAIN_WRAPPERS.has(member.name)) {
       return false;
     }
-    const target = ts.skipOuterExpressions(member.target);
-    if (ts.isIdentifier(target) && TEST_OPTION_CALLEES.has(target.text)) return true;
-    member = getMemberAccess(target) ?? unwrapEachCall(target);
+    cur = ts.skipOuterExpressions(member.target);
   }
-  return false;
 }
 
 /** @param {ts.PropertyName} name */
@@ -345,7 +365,7 @@ function lineOfNode(source, node) {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
-/** 校验 docs/ 下文档命名，拦截过程性文档（过程契约应放 GitHub Issues）。 */
+// 校验 docs/ 下文档命名，拦截过程性文档（过程契约应放 GitHub Issues）。
 /** @type {typeof import("./check-docs.mjs").checkProcessDocPath} */
 export function checkProcessDocPath(relPath) {
   const norm = toPosix(relPath);
@@ -357,7 +377,7 @@ export function checkProcessDocPath(relPath) {
   return [];
 }
 
-/** 剥离 .call / .apply / .bind / .only / .concurrent / .each(...) 包装，提取内层 test/it/describe/suite/t 的 skip/todo/skipIf/runIf 及测试入口的 only。 */
+// 剥离 .call / .apply / .bind / .only / .concurrent / .each(...) 包装，提取内层 test/it/describe/suite/t 的 skip/todo/skipIf/runIf 及测试入口的 only。
 /** @param {ts.Expression} callee */
 function findTestSkipAccess(callee) {
   let cur = getMemberAccess(callee);
@@ -407,12 +427,10 @@ function reportTestSkipAccess(violations, source, normFile, node, skipAccess) {
   }
 }
 
-/**
- * 基于 TypeScript AST 禁止测试代码出现 skip / todo / only / skipIf / runIf：
- * - 拦截 test/it/describe/suite/t 的 .skip() / .todo() / .skipIf() / .runIf() 及 test/it/describe/suite 的 .only()
- *   （含括号、可选链、静态下标/拼接/模板字面量及 .call/.apply/.bind/.only/.concurrent/.each() 链式调用）；
- * - 拦截 test/it/describe/suite 及其 .only 变体选项对象中的 skip / todo / only 属性。
- */
+// 基于 TypeScript AST 禁止测试代码出现 skip / todo / only / skipIf / runIf：
+// - 拦截 test/it/describe/suite/t 的 .skip() / .todo() / .skipIf() / .runIf() 及 test/it/describe/suite 的 .only()
+//   （含括号、可选链、静态下标/拼接/模板字面量及 .call/.apply/.bind/.only/.concurrent/.each() 链式调用）；
+// - 拦截 test/it/describe/suite 及其链式包装选项对象（含 .apply 参数数组）中的 skip / todo / only 属性。
 /** @type {typeof import("./check-docs.mjs").checkNoTestSkips} */
 export function checkNoTestSkips(file, code) {
   const normFile = toPosix(file);
@@ -432,7 +450,14 @@ export function checkNoTestSkips(file, code) {
       const skipAccess = ts.isTaggedTemplateExpression(callee) ? null : findTestSkipAccess(callee);
       reportTestSkipAccess(violations, source, normFile, node, skipAccess);
       if (isOptionTestCallee(callee)) {
-        for (const rawArg of node.arguments) {
+        const candidateArgs = [...node.arguments];
+        if (getMemberAccess(callee)?.name === "apply" && node.arguments.length >= 2) {
+          const applyArgs = ts.skipOuterExpressions(node.arguments[1]);
+          if (ts.isArrayLiteralExpression(applyArgs)) {
+            candidateArgs.push(...applyArgs.elements);
+          }
+        }
+        for (const rawArg of candidateArgs) {
           const arg = ts.skipOuterExpressions(rawArg);
           if (!ts.isObjectLiteralExpression(arg)) continue;
           for (const prop of arg.properties) {
@@ -463,7 +488,7 @@ export function checkNoTestSkips(file, code) {
   return violations;
 }
 
-/** 校验单个 Markdown 文件中的已退役标识与相对死链（跳过 fenced/inline code）。 */
+// 校验单个 Markdown 文件中的已退役标识与相对死链（跳过 fenced/inline code）。
 /** @type {typeof import("./check-docs.mjs").checkMarkdownContent} */
 export function checkMarkdownContent(relPath, content, baseDir, pathExists = existsSync) {
   const normRel = toPosix(relPath);
@@ -624,6 +649,174 @@ export function extractIndexedAdrs(readmeContent, adrDir = ADR_DIR) {
   return indexed;
 }
 
+/**
+ * @param {string} source
+ * @param {string} fileName
+ * @param {string} constName
+ */
+function extractNumericConst(source, fileName, constName) {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith(".mjs") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+  );
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (
+        ts.isIdentifier(decl.name) &&
+        decl.name.text === constName &&
+        decl.initializer !== undefined
+      ) {
+        const init = ts.skipOuterExpressions(decl.initializer);
+        if (ts.isNumericLiteral(init)) {
+          return Number(init.text.replaceAll("_", ""));
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {string} source
+ * @param {string} fileName
+ * @param {string} constName
+ */
+function extractStringSetConst(source, fileName, constName) {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith(".mjs") ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+  );
+  const items = new Set();
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (
+        !ts.isIdentifier(decl.name) ||
+        decl.name.text !== constName ||
+        decl.initializer === undefined
+      ) {
+        continue;
+      }
+      const init = ts.skipOuterExpressions(decl.initializer);
+      if (
+        ts.isNewExpression(init) &&
+        ts.isIdentifier(init.expression) &&
+        init.expression.text === "Set" &&
+        init.arguments !== undefined &&
+        init.arguments.length >= 1
+      ) {
+        const arg = ts.skipOuterExpressions(init.arguments[0]);
+        if (ts.isArrayLiteralExpression(arg)) {
+          for (const el of arg.elements) {
+            const value = staticString(el);
+            if (value !== null) {
+              items.add(value);
+            }
+          }
+        }
+      }
+    }
+  }
+  return items;
+}
+
+/** @param {string} archContent */
+function extractArchExtrasAllowed(archContent) {
+  const section = extractSection(archContent, "## 命名空间扩展契约与默认平衡档");
+  if (section === null) return null;
+  const allowed = new Set();
+  const lines = stripFencedCode(section).split(/\r?\n/);
+  let seenHeader = false;
+  let seenSeparator = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line.startsWith("|")) {
+      if (seenSeparator) break;
+      continue;
+    }
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
+    if (cells.length === 0) continue;
+    if (!seenHeader) {
+      seenHeader = true;
+      continue;
+    }
+    if (!seenSeparator) {
+      if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+        seenSeparator = true;
+      }
+      continue;
+    }
+    const match = /^(Search|Fetch)\s*·\s*`([a-z0-9_]+)`$/.exec(cells[0]);
+    if (match) {
+      allowed.add(`${match[1].toLowerCase()}:${match[2]}`);
+    }
+  }
+  return allowed;
+}
+
+// 校验 scripts/smoke-live.mjs 常量与 src/core/extras.ts 及 docs/architecture.md 单点一致性（不依赖 build 产物）。
+/** @type {typeof import("./check-docs.mjs").checkSmokeLiveSync} */
+export function checkSmokeLiveSync(extrasSrc, smokeLiveSrc, archContent) {
+  const errors = [];
+  const coreMaxBytes = extractNumericConst(
+    extrasSrc,
+    "src/core/extras.ts",
+    "DEFAULT_MAX_PROVIDER_EXTRAS_BYTES",
+  );
+  const smokeMaxBytes = extractNumericConst(
+    smokeLiveSrc,
+    "scripts/smoke-live.mjs",
+    "MAX_PROVIDER_EXTRAS_BYTES",
+  );
+  if (coreMaxBytes === null) {
+    errors.push("src/core/extras.ts: missing numeric constant DEFAULT_MAX_PROVIDER_EXTRAS_BYTES");
+  }
+  if (smokeMaxBytes === null) {
+    errors.push("scripts/smoke-live.mjs: missing numeric constant MAX_PROVIDER_EXTRAS_BYTES");
+  }
+  if (coreMaxBytes !== null && smokeMaxBytes !== null && coreMaxBytes !== smokeMaxBytes) {
+    errors.push(
+      `MAX_PROVIDER_EXTRAS_BYTES mismatch: src/core/extras.ts has ${coreMaxBytes}, scripts/smoke-live.mjs has ${smokeMaxBytes}`,
+    );
+  }
+
+  const archAllowed = extractArchExtrasAllowed(archContent);
+  const smokeAllowed = extractStringSetConst(
+    smokeLiveSrc,
+    "scripts/smoke-live.mjs",
+    "EXTRAS_ALLOWED",
+  );
+  if (archAllowed === null) {
+    errors.push('docs/architecture.md: missing section "## 命名空间扩展契约与默认平衡档"');
+  } else {
+    if (archAllowed.size === 0) {
+      errors.push('docs/architecture.md: extracted 0 provider_extras entries');
+    }
+    if (smokeAllowed.size === 0) {
+      errors.push("scripts/smoke-live.mjs: extracted 0 EXTRAS_ALLOWED entries");
+    }
+    diffSets(
+      "smoke:live EXTRAS_ALLOWED",
+      "docs/architecture.md",
+      archAllowed,
+      "scripts/smoke-live.mjs",
+      smokeAllowed,
+      errors,
+    );
+  }
+  return errors;
+}
+
 function runCli() {
   const errors = [];
 
@@ -698,6 +891,15 @@ function runCli() {
       `version mismatch: package.json has "${packageVersion}", src/core/meta.ts has "${metaVersion}"`,
     );
   }
+
+  // 2e. smoke:live 常量与架构扩展表一致性校验
+  errors.push(
+    ...checkSmokeLiveSync(
+      readFileSync(EXTRAS_FILE, "utf8"),
+      readFileSync(SMOKE_LIVE_FILE, "utf8"),
+      archContent,
+    ),
+  );
 
   // 3. 禁止测试代码使用 skip / todo / only / skipIf / runIf 及 .each 链变体（覆盖 tests/ 全部 .ts 文件）
   const testFiles = walkFiles(TESTS_DIR, (entry) => entry.endsWith(".ts"));

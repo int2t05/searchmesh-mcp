@@ -14,7 +14,7 @@
 ## Considered Options
 
 - **迁移 ESLint 至 Biome**：格式与 lint 速度更快，但类型感知规则覆盖度弱于 `typescript-eslint` 的 `strictTypeChecked` + `stylisticTypeChecked`，迁移收益低于失去类型感知安全检查的损失。
-- **在 PR 阻塞门禁保留 `macos-latest`**：虽然可覆盖 POSIX 文件符号链接分支，但 GitHub 托管 `macos-latest` runner 在该仓库间歇性出现 `steps=0` 排队与超时卡死，阻塞 `main` 并发队列；Ubuntu 20/22/24 已覆盖 POSIX 路径，Windows 24 稳定完成并验证 `junction` 分支，故从 PR 必过矩阵中剔除。
+- **在 PR 阻塞门禁保留 `macos-latest`**：虽然可覆盖 POSIX 文件符号链接分支，但 GitHub 托管 `macos-latest` runner 在该仓库间歇性出现 `steps=0` 排队与超时卡死，阻塞 `main` 并发队列；Node 20/22/24（Ubuntu）已覆盖 POSIX 路径，Windows 24 稳定完成并验证 `junction` 分支，故从 PR 必过矩阵中剔除。
 - **在未同步 `npmjs.com` 前直接为 `release.yml` 添加 `environment: npm-release`**：会静默破坏 OIDC `sub` claim 匹配导致下一次 `v*` 发布失败，故先建好环境并留作人工同步后再绑定。
 - **在每个 PR 必跑 Stryker 或 `smoke:live`**：Stryker 单轮耗时较长且 `smoke:live` 消耗真实 API 额度并受外部抖动影响，会严重拖慢或污染 PR 门禁；改为周更（Stryker）与仅手动触发（`smoke:live`）兼顾深度与反馈速度。
 - **在无第二维护者时强开 PR 审批或 Environment 审批**：GitHub 强制禁止 PR 自批，会导致单人维护流程完全自锁；Environment 审批也会在单人发布时引入额外阻断。待引入第二名维护者后再启用。
@@ -24,5 +24,5 @@
 ## Consequences
 
 - **静态与测试反馈更早更可证伪**：跨平台符号链接、脚本 JSDoc 缺陷、`%zone` 异常与弱断言均在本地/CI/周更分层拦截，不再依赖单一全仓覆盖率均值。
-- **CI 成本与本地运行要求清晰**：PR CI 聚焦 Ubuntu 20/22/24 与 Windows 24，消除 macOS runner 间歇性排队卡死；`test:mutation` 受 `@stryker-mutator/*`（`>=22.0.0`）及传递依赖（`@babel/*@8` 声明 `^22.18.0 || >=24.11.0`，`hashery`/`hookified` 声明 `>=22.18`）约束（工作流固定 Node 24），不影响 Node 20 的 `verify` 门禁。
+- **CI 成本与本地运行要求清晰**：PR CI 聚焦 Node 20/22/24（Ubuntu）与 Windows 24，消除 macOS runner 间歇性排队卡死；`test:mutation` 受 `@stryker-mutator/*`（`>=22.0.0`）及传递依赖（`@babel/*@8` 声明 `^22.18.0 || >=24.11.0`，`hashery`/`hookified` 声明 `>=22.18`）约束（工作流固定 Node 24），不影响 Node 20 的 `verify` 门禁。
 - **后续演进触发点**：维护者在 `npmjs.com` Trusted Publishers 将 `Environment name` 同步设为 `npm-release` 后，再在 `release.yml` 补加 `environment: npm-release`（并同步 `AGENTS.md` 发版提示）；引入第二名维护者后启用 `required_pull_request_reviews` 与 `npm-release` 审批；配置 commit signing key 后启用 `required_signatures`。

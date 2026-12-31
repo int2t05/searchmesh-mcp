@@ -20,12 +20,11 @@ import type {
   SearchMeshConfig,
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
-import { formatFetchContent, normalizeWhitespace } from "./text.js";
+import { formatFetchContent, MAX_HTML_EXTRA_CHARS, normalizeWhitespace } from "./text.js";
 
 const JINA_READER_PREFIX = "https://r.jina.ai/";
 const MAX_DESCRIPTION_CHARS = 500;
 const MAX_PUBLISHED_TIME_CHARS = 64;
-const MAX_HTML_EXTRA_CHARS = 4_000;
 const HEADER_UNSAFE_PATTERN = /[\r\n\0]/;
 
 const JINA_RETURN_FORMATS = ["markdown", "text", "html"] as const;
