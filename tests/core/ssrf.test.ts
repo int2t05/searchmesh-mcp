@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderError } from "../../src/core/errors.js";
 import {
@@ -868,7 +869,6 @@ describe("IP 前缀边界", () => {
 });
 
 it("DNS 成功和失败均移除中止监听器，普通异常即使带 timeout 也转为 blocked_url", async () => {
-  const { getEventListeners } = await import("node:events");
   const { signal } = new AbortController();
   const lookup = vi.fn<DnsLookupFn>()
     .mockResolvedValueOnce([{ family: 4, address: "8.8.8.8" }])

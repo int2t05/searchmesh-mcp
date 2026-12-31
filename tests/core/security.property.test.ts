@@ -23,6 +23,7 @@ import {
 import { shouldBypassProxy, shouldUseProxyForUrl } from "../../src/core/proxy.js";
 import { isBlockedIp } from "../../src/core/ssrf.js";
 import { normalizeUrl, parseHttpUrl } from "../../src/core/url.js";
+import { required } from "../required.js";
 
 const FC_OPTS = { seed: 20261230, numRuns: 200 } as const;
 const octet = fc.nat(255);
@@ -132,9 +133,7 @@ describe("安全核心模块确定性属性测试", () => {
         const parsed = parseIpv6ToHextets(address);
         expect(parsed).toEqual(parts);
         expect(parseIpv6ToHextets(compact.join(":").toUpperCase())).toEqual(parts);
-        if (parsed !== undefined) {
-          expect(ipv6HextetsToBigInt(parsed)).toBe(BigInt(`0x${padded.join("")}`));
-        }
+        expect(ipv6HextetsToBigInt(required(parsed))).toBe(BigInt(`0x${padded.join("")}`));
 
         const ipv4 = `${String(a)}.${String(b)}.${String(c)}.${String(d)}`;
         const mapped = parseIpv6ToHextets(`::ffff:${ipv4}`);

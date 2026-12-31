@@ -19,11 +19,10 @@ import type {
   SearchMeshConfig,
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
-import { formatFetchContent } from "./text.js";
+import { formatFetchContent, MAX_HTML_EXTRA_CHARS } from "./text.js";
 
 const FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape";
 const MAX_METADATA_TEXT_CHARS = 500;
-const MAX_HTML_EXTRA_CHARS = 4_000;
 const MAX_SUMMARY_CHARS = 2_000;
 const MAX_LINKS = 50;
 

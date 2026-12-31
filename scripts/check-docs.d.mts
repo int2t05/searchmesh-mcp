@@ -10,3 +10,8 @@ export function extractConfigEnvVars(source: string): Set<string>;
 export function extractRegisteredTools(source: string): Set<string>;
 export function extractMetaVersion(source: string): string | null;
 export function extractIndexedAdrs(readmeContent: string, adrDir?: string): Set<string>;
+export function checkSmokeLiveSync(
+  extrasSrc: string,
+  smokeLiveSrc: string,
+  archContent: string,
+): string[];

@@ -3,6 +3,7 @@ import {
   checkMarkdownContent,
   checkNoTestSkips,
   checkProcessDocPath,
+  checkSmokeLiveSync,
   extractConfigEnvVars,
   extractIndexedAdrs,
   extractMetaVersion,
@@ -95,6 +96,9 @@ describe("checkNoTestSkips (AST)", () => {
       'it.only("x", { skip: true }, () => {});',
       'it.each([1])("x", { skip: true }, () => {});',
       'test.concurrent("x", { todo: true }, () => {});',
+      'it.call(it, "x", { skip: true }, () => {});',
+      'test.apply(test, ["x", { todo: true }, () => {}]);',
+      'it.each([1]).bind(null)("x", { only: true }, () => {});',
     ];
     for (const code of bad) {
       const errors = checkNoTestSkips("tests/opts.test.ts", code);
@@ -171,5 +175,35 @@ describe("doc/impl extractors", () => {
     expect([...extractIndexedAdrs(readme, adrDir)]).toEqual([
       "0001-minimal-tool-surface-and-fallback-first.md",
     ]);
+  });
+
+  it("checks smoke-live constants and allowed extras against extras.ts and architecture.md", () => {
+    const extrasSrc = "export const DEFAULT_MAX_PROVIDER_EXTRAS_BYTES = 16_384;";
+    const okSmokeSrc = [
+      'const EXTRAS_ALLOWED = new Set(["search:exa", "fetch:jina"]);',
+      "const MAX_PROVIDER_EXTRAS_BYTES = 16_384;",
+    ].join("\n");
+    const archDoc = [
+      "## 命名空间扩展契约与默认平衡档",
+      "",
+      "| 能力 / **Provider** | 默认平衡档 | `provider_options.<id>` | `provider_extras.<id>` |",
+      "| --- | --- | --- | --- |",
+      "| Search · `exa` | a | b | c |",
+      "| Fetch · `jina` | a | b | c |",
+      "",
+      "## 下一节",
+    ].join("\n");
+
+    expect(checkSmokeLiveSync(extrasSrc, okSmokeSrc, archDoc)).toEqual([]);
+
+    const driftBytes = okSmokeSrc.replace("16_384", "8_192");
+    expect(checkSmokeLiveSync(extrasSrc, driftBytes, archDoc).join("\n")).toMatch(
+      /MAX_PROVIDER_EXTRAS_BYTES/,
+    );
+
+    const driftAllowed = okSmokeSrc.replace('"fetch:jina"', '"fetch:brave"');
+    const allowedErrors = checkSmokeLiveSync(extrasSrc, driftAllowed, archDoc).join("\n");
+    expect(allowedErrors).toMatch(/fetch:jina/);
+    expect(allowedErrors).toMatch(/fetch:brave/);
   });
 });
