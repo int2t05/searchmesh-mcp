@@ -45,6 +45,7 @@ function readVerticals(
   input: ProviderSearchInput,
 ): Record<string, unknown> {
   const extras: Record<string, unknown> = {};
+  const rowLimit = Math.min(limit, 5);
   const fallbackUrls = items.length === 0 ? new Set<string>() : undefined;
   for (const key of new Set(filters)) {
     const block = payload[key];
@@ -71,8 +72,9 @@ function readVerticals(
           items.push({ title, url, snippet: fields["description"] ?? fields["answer"] ?? "" });
         }
       }
-      if (Object.keys(fields).length) rows.push(fields);
-      if (rows.length >= Math.min(limit, 5)) break;
+      if (rows.length < rowLimit && Object.keys(fields).length) rows.push(fields);
+      // 扩展行可能重复或没有链接，回退结果未满时继续寻找有效候选。
+      if (rows.length >= rowLimit && (!fallbackUrls || items.length >= limit)) break;
     }
     if (rows.length) extras[key] = rows;
   }

@@ -221,22 +221,24 @@ it.each([
   for (const key of filters) expect(output.providerExtras?.["brave"]?.[key]).toEqual([good]);
 });
 
-it("deduplicates Brave fallback URLs without merging vertical blocks", async () => {
+it.each([true, false])("deduplicates Brave fallback URLs with split blocks=%s", async (split) => {
   const first = { title: "one", url: "https://good.example/a" };
   const repeated = { title: "duplicate", url: "https://good.example/a#fragment" };
   const second = { title: "two", url: "https://good.example/b" };
   const mesh = createSearchMesh({
     env: { BRAVE_API_KEY: "brave-secret" },
-    fetch: () => Promise.resolve(jsonResponse({
-      news: { results: [first] }, videos: { results: [repeated, second] },
-    })),
+    fetch: () => Promise.resolve(jsonResponse(split
+      ? { news: { results: [first] }, videos: { results: [repeated, second] } }
+      : { news: { results: [first, repeated, second] } })),
   });
   const output = await mesh.search({
     mode: "fallback", query: "q", maxResults: 2, providers: ["brave"],
     providerOptions: { brave: { result_filter: ["news", "videos"] } },
   });
   expect(output.results.map((item) => item.url)).toEqual([first.url, second.url]);
-  expect(output.providerExtras?.["brave"]).toEqual({ news: [first], videos: [repeated, second] });
+  expect(output.providerExtras?.["brave"]).toEqual(split
+    ? { news: [first], videos: [repeated, second] }
+    : { news: [first, repeated] });
 });
 
 afterEach(async () => {
