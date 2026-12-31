@@ -59,6 +59,7 @@ function ipv4InPrivateOrSpecialRange(a: number, b: number, c: number, d: number)
     [ipv4ToUint32(172, 16, 0, 0), 12],
     [ipv4ToUint32(192, 0, 0, 0), 24],
     [ipv4ToUint32(192, 0, 2, 0), 24],
+    [ipv4ToUint32(192, 88, 99, 0), 24],
     [ipv4ToUint32(192, 168, 0, 0), 16],
     [ipv4ToUint32(198, 18, 0, 0), 15],
     [ipv4ToUint32(198, 51, 100, 0), 24],
@@ -145,6 +146,18 @@ describe("安全核心模块确定性属性测试", () => {
     );
   });
 
+  it("6to4 中继段的 IPv4、映射地址与 NAT64 地址均被拦截", () => {
+    fc.assert(
+      fc.property(octet, (last) => {
+        const ip = `192.88.99.${String(last)}`;
+        expect(isBlockedIp(ip)).toBe(true);
+        expect(isBlockedIp(`::ffff:${ip}`)).toBe(true);
+        expect(isBlockedIp(`64:ff9b::${ip}`)).toBe(true);
+      }),
+      FC_OPTS,
+    );
+  });
+
   it("SSRF IPv4/IPv6 CIDR 分类与压缩/映射/NAT64 表示保持严格一致", () => {
     fc.assert(
       fc.property(octet, octet, octet, octet, (a, b, c, d) => {
@@ -153,6 +166,7 @@ describe("安全核心模块确定性属性测试", () => {
         const hi = ((a << 8) | b).toString(16);
         const lo = ((c << 8) | d).toString(16);
 
+        expect(isBlockedIp(`2002:${hi}:${lo}::1`)).toBe(true);
         expect(isBlockedIp(ipv4)).toBe(expected);
         expect(isBlockedIp(`::ffff:${ipv4}`)).toBe(expected);
         expect(isBlockedIp(`0:0:0:0:0:FFFF:${hi}:${lo}`)).toBe(expected);
