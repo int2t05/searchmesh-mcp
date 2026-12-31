@@ -10,7 +10,10 @@ import {
   readResponseJsonWithLimit,
   readString,
 } from "../../core/http.js";
+import { BOUNDED_JSON_SCHEMA, isForbiddenOptionKey } from "../../core/schema.js";
+import { MAX_PROVIDER_EXTRAS_BYTES, MAX_PROVIDER_TIMEOUT_MS } from "../../core/types.js";
 import type {
+  ProviderPolicy,
   FetchProvider,
   ProviderCapabilities,
   ProviderContext,
@@ -49,8 +52,20 @@ const FIRECRAWL_FETCH_OPTIONS_SCHEMA = z
     location: FIRECRAWL_LOCATION_SCHEMA.optional(),
     remove_base64_images: z.boolean().optional(),
     block_ads: z.boolean().optional(),
+    timeout: z.number().int().min(1000).max(MAX_PROVIDER_TIMEOUT_MS).optional(),
+    json: z.object({
+      prompt: z.string().trim().min(1).max(4000).optional(),
+      schema: BOUNDED_JSON_SCHEMA.optional(),
+    }).strict().optional(),
+    branding: z.boolean().optional(),
+    links_with_text: z.boolean().optional(),
+    images: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ wait_for, timeout }) =>
+    wait_for === undefined || timeout === undefined || wait_for * 2 <= timeout,
+    { path: ["wait_for"], error: "wait_for must not exceed half of timeout" },
+  );
 
 type FirecrawlFetchOptions = z.infer<typeof FIRECRAWL_FETCH_OPTIONS_SCHEMA>;
 
@@ -66,7 +81,14 @@ function readBoundedField(
 
 function buildRequestBody(url: string, opts: FirecrawlFetchOptions): Record<string, unknown> {
   // 始终附带 markdown，保证主 content 契约在仅请求 html/links 等格式时仍可返回。
-  const formats = [...new Set(["markdown", ...(opts.formats ?? [])])];
+  const requested = new Set(["markdown", ...(opts.formats ?? [])]);
+  if (opts.links_with_text) requested.add("links");
+  const formats: (string | Record<string, unknown>)[] = [...requested].map((type) =>
+    type === "links" && opts.links_with_text ? { type, includeText: true } : type,
+  );
+  if (opts.json) formats.push({ type: "json", ...opts.json });
+  if (opts.branding) formats.push("branding");
+  if (opts.images) formats.push("images");
   const body: Record<string, unknown> = { url, formats };
 
   if (opts.only_main_content !== undefined) {
@@ -81,6 +103,7 @@ function buildRequestBody(url: string, opts: FirecrawlFetchOptions): Record<stri
   if (opts.wait_for !== undefined) {
     body["waitFor"] = opts.wait_for;
   }
+  if (opts.timeout !== undefined) body["timeout"] = opts.timeout;
   if (opts.max_age !== undefined) {
     body["maxAge"] = opts.max_age;
   }
@@ -180,10 +203,41 @@ function extractLinks(raw: unknown, secrets: readonly string[]): string[] | unde
   return links.length > 0 ? links : undefined;
 }
 
+// 限制不可信抽取结果的递归与总节点数，避免大量微小字段拖慢核心层的体积裁剪。
+function extractStructured(raw: unknown, secrets: readonly string[]): unknown {
+  let remaining = 256;
+  function visit(value: unknown, depth: number): unknown {
+    remaining -= 1;
+    if (typeof value === "string") return redactAndTruncate(value, 4000, secrets) ?? "";
+    if (value === null || typeof value === "boolean" || Number.isFinite(value)) return value;
+    if (depth >= 6) return undefined;
+
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      for (const item of value) {
+        if (remaining <= 0) break;
+        const clean = visit(item, depth + 1);
+        if (clean !== undefined) items.push(clean);
+      }
+      return items;
+    }
+    if (!isPlainObject(value)) return undefined;
+    const fields: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (remaining <= 0) break;
+      if (key.length > 128 || isForbiddenOptionKey(key) || redactSecrets(key, secrets) !== key) continue;
+      const clean = visit(value[key], depth + 1);
+      if (clean !== undefined) fields[key] = clean;
+    }
+    return fields;
+  }
+  return visit(raw, 0);
+}
+
 function extractExtras(
   data: Record<string, unknown>,
   metadata: Record<string, unknown> | undefined,
-  requestedFormats: ReadonlySet<string>,
+  opts: FirecrawlFetchOptions,
   secrets: readonly string[],
 ): Record<string, unknown> | undefined {
   const extras: Record<string, unknown> = {};
@@ -193,6 +247,36 @@ function extractExtras(
     if (metaExtras !== undefined) {
       extras["metadata"] = metaExtras;
     }
+  }
+
+  const requestedFormats = new Set(opts.formats ?? []);
+  const json = data["json"];
+  if (opts.json && (isPlainObject(json) || Array.isArray(json))) {
+    extras["json"] = extractStructured(json, secrets);
+  }
+  const branding = data["branding"];
+  if (opts.branding && isPlainObject(branding)) {
+    const tokens: Record<string, unknown> = {};
+    for (const key of ["colorScheme", "colors", "fonts", "typography", "spacing", "components"]) {
+      if (branding[key] !== undefined) tokens[key] = branding[key];
+    }
+    if (Object.keys(tokens).length) extras["branding"] = extractStructured(tokens, secrets);
+  }
+  if (opts.images) {
+    const images = extractLinks(data["images"], secrets);
+    if (images !== undefined) extras["images"] = images;
+  }
+  const linksWithText = data["linksWithText"];
+  if (opts.links_with_text && Array.isArray(linksWithText)) {
+    const links: { url: string; text: string }[] = [];
+    for (const link of linksWithText) {
+      if (!isPlainObject(link)) continue;
+      const url = parseHttpUrl(readString(link, "url"));
+      const text = readBoundedField(link, "text", MAX_METADATA_TEXT_CHARS, secrets);
+      if (url && text) links.push({ url: redactSecrets(url, secrets), text });
+      if (links.length >= MAX_LINKS) break;
+    }
+    if (links.length) extras["links_with_text"] = links;
   }
 
   if (requestedFormats.has("html")) {
@@ -223,12 +307,22 @@ export class FirecrawlFetchProvider implements FetchProvider {
   readonly optionsSchema = FIRECRAWL_FETCH_OPTIONS_SCHEMA;
   readonly capabilities: ProviderCapabilities = {
     options: Object.keys(FIRECRAWL_FETCH_OPTIONS_SCHEMA.shape),
-    extras: ["metadata", "html", "raw_html", "links", "summary"],
+    extras: ["metadata", "html", "raw_html", "links", "summary", "json", "branding", "links_with_text", "images"],
     defaults: ["formats:markdown", "metadata"],
   };
 
   isConfigured(config: SearchMeshConfig): boolean {
     return Boolean(config.firecrawlApiKey?.trim());
+  }
+
+  resolvePolicy(input: ProviderFetchInput): ProviderPolicy {
+    const opts = FIRECRAWL_FETCH_OPTIONS_SCHEMA.parse(input.options ?? {});
+    const timeoutMs = Math.max(opts.timeout ?? 0, opts.wait_for ? opts.wait_for + 15_000 : 0);
+    const html = opts.formats?.some((format) => format === "html" || format === "rawHtml");
+    return {
+      ...(timeoutMs > 0 && { timeoutMs }),
+      ...(html && { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES }),
+    };
   }
 
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {
@@ -239,7 +333,6 @@ export class FirecrawlFetchProvider implements FetchProvider {
 
     const opts =
       input.options !== undefined ? FIRECRAWL_FETCH_OPTIONS_SCHEMA.parse(input.options) : {};
-    const requestedFormats = new Set(opts.formats ?? []);
 
     const response = await ctx.fetch(FIRECRAWL_SCRAPE_URL, {
       method: "POST",
@@ -274,7 +367,7 @@ export class FirecrawlFetchProvider implements FetchProvider {
     const finalUrl =
       (metadata ? parseHttpUrl(readString(metadata, "sourceURL")) : undefined) ?? input.url;
     const content = formatFetchContent(rawMarkdown, input.format);
-    const extras = extractExtras(data, metadata, requestedFormats, ctx.config.secrets);
+    const extras = extractExtras(data, metadata, opts, ctx.config.secrets);
 
     const result: ProviderFetchResult = { url: input.url, finalUrl, title, content };
     if (extras !== undefined) {

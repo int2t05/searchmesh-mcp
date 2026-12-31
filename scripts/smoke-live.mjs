@@ -17,7 +17,7 @@ const keys = {
 };
 
 // 与 docs/architecture.md 对齐：仅以下渠道允许返回 provider_extras。
-const EXTRAS_ALLOWED = new Set(["search:exa", "search:tavily", "search:brave", "search:searxng", "search:deepseek", "fetch:firecrawl", "fetch:jina"]);
+const EXTRAS_ALLOWED = new Set(["search:exa", "search:tavily", "search:brave", "search:searxng", "search:deepseek", "fetch:firecrawl", "fetch:jina", "fetch:readability"]);
 // 与 src/core/extras.ts DEFAULT_MAX_PROVIDER_EXTRAS_BYTES 对齐；verify 中 test:coverage 先于 build，此处不可静态导入 dist/。
 const MAX_PROVIDER_EXTRAS_BYTES = 16_384;
 // 与 src/core/errors.ts BEARER_PATTERN 边界对齐。
