@@ -162,8 +162,9 @@ describe("MCP Server", () => {
           "text",
           "max_age_hours",
           "end_published_date",
+          "output_schema",
         ],
-        extras: ["request_id", "search_time_ms", "output", "items"],
+        extras: ["request_id", "search_time_ms", "resolved_search_type", "output", "items"],
         defaults: ["highlights"],
       },
     });
@@ -186,13 +187,13 @@ describe("MCP Server", () => {
         "country",
         "auto_parameters",
       ],
-      extras: ["answer", "response_time", "follow_up_questions", "images", "items"],
+      extras: ["answer", "response_time", "follow_up_questions", "images", "items", "usage", "request_id", "auto_parameters"],
       defaults: ["search_depth:basic"],
     });
     expect(byKey("search", "deepseek")?.["capabilities"]).toEqual({
-      options: ["ori_question", "localization", "need_content"],
+      options: ["ori_question", "localization", "need_content", "before_date", "lang"],
       extras: ["items"],
-      defaults: ["summary"],
+      defaults: ["summary", "authority", "site_name", "site_icon"],
     });
     expect(byKey("fetch", "firecrawl")?.["capabilities"]).toEqual({
       options: [
@@ -231,8 +232,6 @@ describe("MCP Server", () => {
     });
 
     for (const [kind, id] of [
-      ["search", "brave"],
-      ["search", "searxng"],
       ["search", "duckduckgo"],
       ["fetch", "deepseek"],
       ["fetch", "readability"],

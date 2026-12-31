@@ -10,6 +10,7 @@ import {
   readResponseJsonWithLimit,
   readString,
 } from "../../core/http.js";
+import { MAX_PROVIDER_EXTRAS_BYTES } from "../../core/types.js";
 import type {
   ProviderCapabilities,
   ProviderContext,
@@ -21,6 +22,8 @@ import type {
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
 import {
+  FULL_CONTENT_MAX_CHARS,
+  readExtraUrl,
   ISO_DATE_PATTERN,
   clampInt,
   isValidIsoDate,
@@ -30,7 +33,6 @@ import {
 
 const TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search";
 const TAVILY_ANSWER_MAX_CHARS = 2000;
-const TAVILY_RAW_CONTENT_MAX_CHARS = 2000;
 const TAVILY_FOLLOW_UP_MAX_ITEMS = 10;
 const TAVILY_FOLLOW_UP_MAX_CHARS = 300;
 const TAVILY_IMAGES_MAX_ITEMS = 10;
@@ -65,7 +67,7 @@ const TAVILY_OPTIONS_SCHEMA = z
 
 const TAVILY_CAPABILITIES: ProviderCapabilities = {
   options: Object.keys(TAVILY_OPTIONS_SCHEMA.shape),
-  extras: ["answer", "response_time", "follow_up_questions", "images", "items"],
+  extras: ["answer", "response_time", "follow_up_questions", "images", "items", "usage", "request_id", "auto_parameters"],
   defaults: ["search_depth:basic"],
 };
 
@@ -103,12 +105,12 @@ function extractImages(
   const out: (string | Record<string, string>)[] = [];
   for (const entry of raw) {
     if (typeof entry === "string") {
-      const url = parseHttpUrl(entry);
+      const url = readExtraUrl(entry, secrets);
       if (url !== undefined) {
         out.push(url);
       }
     } else if (isPlainObject(entry)) {
-      const url = parseHttpUrl(readString(entry, "url"));
+      const url = readExtraUrl(entry["url"], secrets);
       if (url === undefined) {
         continue;
       }
@@ -235,11 +237,13 @@ async function executeTavilySearch(
     items.push(item);
 
     const extra: Record<string, unknown> = {};
+    const resultImages = extractImages(rawItem["images"], ctx.config.secrets);
+    if (resultImages) extra["images"] = resultImages;
     if (includeRawContent) {
       const rawContent = readString(rawItem, "raw_content");
       const redactedContent =
         rawContent !== undefined
-          ? redactAndTruncate(rawContent, TAVILY_RAW_CONTENT_MAX_CHARS, ctx.config.secrets)
+          ? redactAndTruncate(rawContent, FULL_CONTENT_MAX_CHARS, ctx.config.secrets)
           : undefined;
       if (redactedContent !== undefined) {
         extra["raw_content"] = redactedContent;
@@ -261,6 +265,25 @@ async function executeTavilySearch(
   }
 
   const extras: Record<string, unknown> = {};
+  const requestId = redactAndTruncate(readString(payload, "request_id") ?? "", 128, ctx.config.secrets);
+  if (requestId) extras["request_id"] = requestId;
+  const usage = payload["usage"];
+  if (isPlainObject(usage)) {
+    const credits = readNumber(usage, "credits");
+    if (credits !== undefined && credits >= 0) extras["usage"] = { credits };
+  }
+  const selected = payload["auto_parameters"];
+  if (isPlainObject(selected)) {
+    const parameters: Record<string, unknown> = {};
+    for (const key of ["topic", "search_depth", "chunks_per_source", "start_date", "end_date", "country"] as const) {
+      const result = TAVILY_OPTIONS_SCHEMA.shape[key].safeParse(selected[key]);
+      if (result.success && result.data !== undefined) {
+        parameters[key] = typeof result.data === "string"
+          ? redactAndTruncate(result.data, 64, ctx.config.secrets) : result.data;
+      }
+    }
+    if (Object.keys(parameters).length) extras["auto_parameters"] = parameters;
+  }
   const rawAnswer = readString(payload, "answer");
   const answer =
     rawAnswer !== undefined
@@ -301,6 +324,11 @@ export function createTavilySearchProvider(): SearchProvider {
     capabilities: TAVILY_CAPABILITIES,
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.tavilyApiKey?.trim());
+    },
+    resolvePolicy({ options }) {
+      const raw = options?.["include_raw_content"];
+      return raw === true || raw === "markdown" || raw === "text"
+        ? { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES } : {};
     },
     search: executeTavilySearch,
   };

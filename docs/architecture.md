@@ -54,11 +54,15 @@ flowchart LR
 
 | 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
 | --- | --- | --- | --- |
-| Search · `exa` | `highlights`（`maxCharacters: 400`） | `type`、`category`、`highlights`、`highlights_max_chars`（`100–2000`）、`summary`、`text`、`max_age_hours`（`-1–8760`）、`end_published_date` | `request_id`、`search_time_ms`、`output`（`content`、`grounding`）、`items`（`url`、`author`、`summary`、`highlights`；`text` 仅在 `text: true` 时返回） |
-| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`（`1–5`）、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`（显式日期优先于 `freshness`）、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（`url`；`raw_content` 仅在启用 `include_raw_content` 时返回，`favicon` 仅在 `include_favicon: true` 时返回） |
-| Search · `deepseek` | `summary`（不默认请求正文） | `ori_question`、`localization`、`need_content` | `items`（`url`、`rerank_score`、`summary`；`content` 仅在 `need_content: true` 时返回） |
+| Search · `exa` | `highlights`（`maxCharacters: 400`） | `type`、`category`、`highlights`、`highlights_max_chars`（`100–2000`）、`summary`、`text`、`max_age_hours`（`-1–8760`）、`end_published_date`、`output_schema` | `request_id`、`search_time_ms`、`resolved_search_type`、`output`（`content`、`grounding`）、`items`（`url`、`author`、`summary`、`highlights`；`text` 仅在 `text: true` 时返回） |
+| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`（`1–5`）、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`（显式日期优先于 `freshness`）、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`usage.credits`、`request_id`、`auto_parameters`、`items`（`url`、`images`；`raw_content` 仅在启用 `include_raw_content` 时返回，`favicon` 仅在 `include_favicon: true` 时返回） |
+| Search · `deepseek` | 摘要与站点可信度（不默认请求正文） | `ori_question`、`localization`、`need_content`、`before_date`、`lang` | `items`（`url`、`rerank_score`、`authority`、`site_name`、`site_icon`、`summary`；`content` 仅在 `need_content: true` 时返回） |
+| Search · `brave` | 上游返回的 `extra_snippets` | `country`、`search_lang`、`ui_lang`、`safesearch`、`extra_snippets`、`result_filter` | `items`（`extra_snippets`）及显式筛选的垂直结果摘要 |
+| Search · `searxng` | 来源与诊断 | `categories`、`engines`、`language`、`safesearch`（0–2）、`pageno`（1–100） | `items`（`engine`、`engines`、`category`）、`unresponsive_engines`、`answers`、`infoboxes`、`suggestions`、`corrections` |
 
-Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+- `exa` 的 `deep` 和 `deep-lite` 申请 120 秒超时。显式启用 `exa.text`、`tavily.include_raw_content` 或 `deepseek.need_content` 时单源扩展上限为 64 KiB，单条正文最多 32,000 字符。
+- `brave.result_filter`、`searxng.categories` 与 `searxng.engines` 接受字符串数组。Brave 的 `summarizer` 筛选取决于上游版本，扩展不回传其密钥。无网页命中时可从指定垂直结果提取带标题和链接的条目。DeepSeek 的 `before_date` 用 `YYYY-MM-DD`，`lang` 用逗号分隔双字母代码（如 `zh,en`）。
+- `duckduckgo` 无额外选项或扩展字段。
 
 | 能力 / **Provider** | 默认平衡档（`defaults`） | `provider_options.<id>` | `provider_extras.<id>` |
 | --- | --- | --- | --- |

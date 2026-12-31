@@ -2,7 +2,7 @@
  * DeepSeek Search 工具 API 适配器（按量计费源）。
  */
 import { z } from "zod";
-import { ProviderError, redactAndTruncate, truncateText } from "../../core/errors.js";
+import { ProviderError, redactAndTruncate } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -10,6 +10,7 @@ import {
   readResponseJsonWithLimit,
   readString,
 } from "../../core/http.js";
+import { MAX_PROVIDER_EXTRAS_BYTES } from "../../core/types.js";
 import type {
   ProviderCapabilities,
   ProviderContext,
@@ -21,6 +22,9 @@ import type {
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
 import {
+  FULL_CONTENT_MAX_CHARS,
+  readExtraUrl,
+  isValidIsoDate,
   appendDomainOperators,
   clampInt,
   readNonEmptyString,
@@ -30,27 +34,28 @@ import {
 const DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
 const MAX_SNIPPET_LENGTH = 500;
 const DEEPSEEK_SUMMARY_MAX_CHARS = 1000;
-const DEEPSEEK_CONTENT_MAX_CHARS = 2000;
 
 const DEEPSEEK_OPTIONS_SCHEMA = z
   .object({
     ori_question: z.string().trim().min(1).max(10_000).optional(),
     localization: z.string().trim().min(1).max(64).optional(),
     need_content: z.boolean().optional(),
+    before_date: z.string().refine(isValidIsoDate).optional(),
+    lang: z.string().regex(/^[a-z]{2}(?:,[a-z]{2}){0,9}$/).optional(),
   })
   .strict();
 
 const DEEPSEEK_CAPABILITIES: ProviderCapabilities = {
   options: Object.keys(DEEPSEEK_OPTIONS_SCHEMA.shape),
   extras: ["items"],
-  defaults: ["summary"],
+  defaults: ["summary", "authority", "site_name", "site_icon"],
 };
 
-function extractSnippet(item: Record<string, unknown>): string {
+function extractSnippet(item: Record<string, unknown>, secrets: readonly string[]): string {
   for (const field of ["snippet", "summary", "content"]) {
     const value = readNonEmptyString(item, field);
     if (value !== undefined) {
-      return truncateText(value, MAX_SNIPPET_LENGTH);
+      return redactAndTruncate(value, MAX_SNIPPET_LENGTH, secrets) ?? "";
     }
   }
   return "";
@@ -75,7 +80,9 @@ async function executeDeepseekSearch(
     query = `${query} after:${afterDate}`.trim();
   }
 
-  // 默认平衡档不主动请求正文（need_content），仅提取内置 summary 与 rerank_score。
+  if (options?.before_date) query += ` before:${options.before_date}`;
+  if (options?.lang) query += ` lang:${options.lang}`;
+
   const body: Record<string, unknown> = {
     query,
     count: limit,
@@ -126,7 +133,7 @@ async function executeDeepseekSearch(
     const item: ProviderSearchItem = {
       title,
       url,
-      snippet: extractSnippet(rawItem),
+      snippet: extractSnippet(rawItem, ctx.config.secrets),
     };
     const score = readNumber(rawItem, "rerank_score");
     if (score !== undefined) {
@@ -142,6 +149,14 @@ async function executeDeepseekSearch(
     if (score !== undefined) {
       extra["rerank_score"] = score;
     }
+    const authority = readNumber(rawItem, "authority");
+    if (authority !== undefined && Number.isInteger(authority) && authority >= -1 && authority <= 4) {
+      extra["authority"] = authority;
+    }
+    const siteName = redactAndTruncate(readString(rawItem, "site_name") ?? "", 200, ctx.config.secrets);
+    if (siteName) extra["site_name"] = siteName;
+    const icon = readExtraUrl(rawItem["site_icon"], ctx.config.secrets);
+    if (icon) extra["site_icon"] = icon;
     const rawSummary = readString(rawItem, "summary");
     const summary =
       rawSummary !== undefined
@@ -154,7 +169,7 @@ async function executeDeepseekSearch(
       const rawContent = readString(rawItem, "content");
       const content =
         rawContent !== undefined
-          ? redactAndTruncate(rawContent, DEEPSEEK_CONTENT_MAX_CHARS, ctx.config.secrets)
+          ? redactAndTruncate(rawContent, FULL_CONTENT_MAX_CHARS, ctx.config.secrets)
           : undefined;
       if (content !== undefined) {
         extra["content"] = content;
@@ -182,6 +197,10 @@ export function createDeepseekSearchProvider(): SearchProvider {
     capabilities: DEEPSEEK_CAPABILITIES,
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.deepseekApiKey?.trim());
+    },
+    resolvePolicy({ options }) {
+      return options?.["need_content"] === true
+        ? { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES } : {};
     },
     search: executeDeepseekSearch,
   };

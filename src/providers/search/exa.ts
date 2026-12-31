@@ -2,7 +2,7 @@
  * Exa Search API 适配器。
  */
 import { z } from "zod";
-import { ProviderError, redactAndTruncate, truncateText } from "../../core/errors.js";
+import { ProviderError, redactAndTruncate } from "../../core/errors.js";
 import {
   assertHttpOk,
   isPlainObject,
@@ -10,6 +10,8 @@ import {
   readResponseJsonWithLimit,
   readString,
 } from "../../core/http.js";
+import { BOUNDED_JSON_SCHEMA } from "../../core/schema.js";
+import { MAX_PROVIDER_EXTRAS_BYTES, MAX_PROVIDER_TIMEOUT_MS } from "../../core/types.js";
 import { DEFAULT_USER_AGENT } from "../../core/meta.js";
 import type {
   ProviderCapabilities,
@@ -22,6 +24,7 @@ import type {
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
 import {
+  FULL_CONTENT_MAX_CHARS,
   clampInt,
   isValidIsoDateOrDateTime,
   readNonEmptyString,
@@ -35,7 +38,6 @@ const EXA_AUTHOR_MAX_CHARS = 200;
 const EXA_SUMMARY_MAX_CHARS = 1000;
 const EXA_HIGHLIGHT_EXTRA_MAX_CHARS = 500;
 const EXA_MAX_HIGHLIGHTS_PER_ITEM = 10;
-const EXA_TEXT_EXTRA_MAX_CHARS = 2000;
 const EXA_OUTPUT_CONTENT_MAX_CHARS = 2000;
 const EXA_MAX_GROUNDING_ITEMS = 10;
 const EXA_MAX_CITATIONS_PER_GROUNDING = 5;
@@ -72,6 +74,7 @@ const EXA_OPTIONS_SCHEMA = z
         error: "Expected ISO date (YYYY-MM-DD) or ISO datetime",
       })
       .optional(),
+    output_schema: BOUNDED_JSON_SCHEMA.optional(),
   })
   .strict();
 
@@ -79,7 +82,7 @@ type ExaSearchOptions = z.infer<typeof EXA_OPTIONS_SCHEMA>;
 
 const EXA_CAPABILITIES: ProviderCapabilities = {
   options: Object.keys(EXA_OPTIONS_SCHEMA.shape),
-  extras: ["request_id", "search_time_ms", "output", "items"],
+  extras: ["request_id", "search_time_ms", "resolved_search_type", "output", "items"],
   defaults: ["highlights"],
 };
 
@@ -101,7 +104,7 @@ function extractNonEmptyHighlights(item: Record<string, unknown>): string[] | un
   return out.length > 0 ? out : undefined;
 }
 
-function extractSnippet(item: Record<string, unknown>, highlights: readonly string[] | undefined): string {
+function extractSnippet(item: Record<string, unknown>, highlights: readonly string[] | undefined, secrets: readonly string[]): string {
   if (highlights !== undefined) {
     return highlights.join(" ");
   }
@@ -113,7 +116,7 @@ function extractSnippet(item: Record<string, unknown>, highlights: readonly stri
 
   const text = readNonEmptyString(item, "text");
   if (text !== undefined) {
-    return truncateText(text, EXA_HIGHLIGHT_MAX_CHARS);
+    return redactAndTruncate(text, EXA_HIGHLIGHT_MAX_CHARS, secrets) ?? "";
   }
 
   return "";
@@ -152,8 +155,29 @@ function extractGroundingCitations(
   return citations.length > 0 ? citations : undefined;
 }
 
+// 只投影调用方显式声明的属性，避免把上游附带字段送给模型。
+function projectContent(value: unknown, schema: unknown, secrets: readonly string[]): unknown {
+  if (!isPlainObject(schema)) return undefined;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => projectContent(item, schema["items"], secrets))
+      .filter((item) => item !== undefined);
+  }
+  if (isPlainObject(value)) {
+    const properties = schema["properties"];
+    if (!isPlainObject(properties)) return undefined;
+    const result: Record<string, unknown> = {};
+    for (const [key, field] of Object.entries(properties)) {
+      const projected = projectContent(value[key], field, secrets);
+      if (projected !== undefined && redactAndTruncate(key, 128, secrets) === key) result[key] = projected;
+    }
+    return Object.keys(result).length ? result : undefined;
+  }
+  return typeof value === "string" ? redactAndTruncate(value, EXA_OUTPUT_CONTENT_MAX_CHARS, secrets) : value;
+}
+
 function extractExaOutput(
   raw: unknown,
+  schema: Record<string, unknown> | undefined,
   secrets: readonly string[],
 ): Record<string, unknown> | undefined {
   if (!isPlainObject(raw)) {
@@ -167,6 +191,13 @@ function extractExaOutput(
       : undefined;
   if (content !== undefined) {
     output["content"] = content;
+  }
+  if (schema && isPlainObject(raw["content"])) {
+    const checked = BOUNDED_JSON_SCHEMA.safeParse(raw["content"]);
+    if (checked.success) {
+      const projected = projectContent(checked.data, schema, secrets);
+      if (projected !== undefined) output["content"] = projected;
+    }
   }
   if (Array.isArray(raw["grounding"])) {
     const grounding: Record<string, unknown>[] = [];
@@ -268,7 +299,7 @@ function extractItemExtras(
     const rawText = readString(rawItem, "text");
     const text =
       rawText !== undefined
-        ? redactAndTruncate(rawText, EXA_TEXT_EXTRA_MAX_CHARS, secrets)
+        ? redactAndTruncate(rawText, FULL_CONTENT_MAX_CHARS, secrets)
         : undefined;
     if (text !== undefined) {
       extra["text"] = text;
@@ -302,6 +333,7 @@ async function executeExaSearch(
   if (contents !== undefined) {
     body["contents"] = contents;
   }
+  if (options?.output_schema !== undefined) body["outputSchema"] = options.output_schema;
   if (options?.type !== undefined) {
     body["type"] = options.type;
   }
@@ -359,7 +391,7 @@ async function executeExaSearch(
     const item: ProviderSearchItem = {
       title: readString(rawItem, "title")?.trim() ?? "",
       url,
-      snippet: extractSnippet(rawItem, highlights),
+      snippet: extractSnippet(rawItem, highlights, ctx.config.secrets),
     };
     const score = readNumber(rawItem, "score");
     if (score !== undefined) {
@@ -394,7 +426,9 @@ async function executeExaSearch(
   if (searchTimeMs !== undefined) {
     extras["search_time_ms"] = searchTimeMs;
   }
-  const output = extractExaOutput(payload["output"], ctx.config.secrets);
+  const resolved = redactAndTruncate(readString(payload, "resolvedSearchType") ?? "", 64, ctx.config.secrets);
+  if (resolved) extras["resolved_search_type"] = resolved;
+  const output = extractExaOutput(payload["output"], options?.output_schema, ctx.config.secrets);
   if (output !== undefined) {
     extras["output"] = output;
   }
@@ -415,6 +449,13 @@ export function createExaSearchProvider(): SearchProvider {
     capabilities: EXA_CAPABILITIES,
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.exaApiKey?.trim());
+    },
+    resolvePolicy({ options }) {
+      const type = options?.["type"];
+      return {
+        ...(type === "deep" || type === "deep-lite" ? { timeoutMs: MAX_PROVIDER_TIMEOUT_MS } : {}),
+        ...(options?.["text"] === true ? { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES } : {}),
+      };
     },
     search: executeExaSearch,
   };

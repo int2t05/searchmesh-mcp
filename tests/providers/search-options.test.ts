@@ -4,11 +4,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/core/config.js";
 import type { FetchLike, ProviderContext } from "../../src/core/types.js";
+import { createBraveSearchProvider } from "../../src/providers/search/brave.js";
+import { createSearxngSearchProvider } from "../../src/providers/search/searxng.js";
 import { createDeepseekSearchProvider } from "../../src/providers/search/deepseek.js";
 import { createExaSearchProvider } from "../../src/providers/search/exa.js";
 import { createTavilySearchProvider } from "../../src/providers/search/tavily.js";
 import { createMcpServer, createSearchMesh } from "../../src/server.js";
-import { readJsonBody } from "./helpers.js";
+import { readJsonBody, readRequestUrl } from "./helpers.js";
 
 interface Harness {
   client: Client;
@@ -89,6 +91,114 @@ function isErrorResult(result: unknown): boolean {
   );
 }
 
+it("narrows Tavily usage, selected parameters and result images", async () => {
+  const url = "https://test.example";
+  const response = {
+    results: [{ url, images: ["file:///tmp/foo", { url, description: "api-secret" }] }],
+    request_id: "req", usage: { credits: 0, other: 1 },
+    auto_parameters: { search_depth: "advanced", topic: "news", hidden: "drop" },
+  };
+  const batch = await createTavilySearchProvider().search({ query: "q", maxResults: 1 },
+    makeContext(() => Promise.resolve(jsonResponse(response)), { TAVILY_API_KEY: "api-secret" }));
+  expect(batch.extras).toEqual({
+    request_id: "req", usage: { credits: 0 }, auto_parameters: { search_depth: "advanced", topic: "news" },
+    items: [{ url, images: [{ url, description: "[REDACTED]" }] }],
+  });
+});
+
+it("builds safe DeepSeek operators and validates trust signals", async () => {
+  const provider = createDeepseekSearchProvider();
+  const url = "https://test.example";
+  const mock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({ results: [
+    { url, site_icon: url, authority: -1, site_name: "Example" },
+    { url, authority: 4 }, { url, authority: 5, site_icon: "javascript:foo" },
+  ] })));
+  const ctx = makeContext(mock, { DEEPSEEK_API_KEY: "ds-secret" });
+  const batch = await provider.search({ query: "q", maxResults: 3, freshness: "day",
+    options: { before_date: "2026-12-25", lang: "zh,en" } }, ctx);
+  expect(readJsonBody(mock.mock.calls[0]?.[1])).toEqual({
+    query: "q after:2026-12-24 before:2026-12-25 lang:zh,en", count: 3,
+  });
+  expect(batch.extras).toEqual({ items: [
+    { url, site_icon: url, authority: -1, site_name: "Example" }, { url, authority: 4 },
+  ] });
+  for (const options of [{ lang: "en site:x" }, { lang: "en\n" }, { before_date: "2026-02-29" }]) {
+    await expect(provider.search({ query: "q", maxResults: 1, options }, ctx)).rejects.toThrow();
+  }
+  expect(mock).toHaveBeenCalledTimes(1);
+});
+
+it("maps Brave filters, gates vertical blocks and keeps URL-bearing news without web", async () => {
+  const provider = createBraveSearchProvider();
+  const url = "https://test.example";
+  const news = { results: [{ url, title: "Story", hidden: "drop" }] };
+  const mock = vi.fn<FetchLike>()
+    .mockResolvedValueOnce(jsonResponse({ web: { results: [{ url, extra_snippets: ["brave-secret", 1] }] }, news }))
+    .mockResolvedValueOnce(jsonResponse({ news, videos: news }));
+  const ctx = makeContext(mock, { BRAVE_API_KEY: "brave-secret" });
+  const input = { query: "q", maxResults: 1 };
+  expect((await provider.search(input, ctx)).extras).toEqual({ items: [{ url, extra_snippets: ["[REDACTED]"] }] });
+  const options = { country: "US", search_lang: "en", ui_lang: "en-US", safesearch: "strict",
+    extra_snippets: false, result_filter: ["news", "faq"] };
+  const batch = await provider.search({ ...input, options }, ctx);
+  const params = new URL(readRequestUrl(required(mock.mock.calls[1])[0])).searchParams;
+  expect(Object.fromEntries(params)).toMatchObject({ ...options, extra_snippets: "false", result_filter: "news,faq" });
+  expect(batch.items).toMatchObject([{ title: "Story", url }]);
+  expect(batch.extras).toEqual({ news: [{ title: "Story", url }] });
+  for (const invalid of [{ country: "US\r" }, { result_filter: ["all"] }, { headers: {} }]) {
+    expect(provider.optionsSchema?.safeParse(invalid).success).toBe(false);
+  }
+});
+
+it("bounds Brave verticals, filters invalid links and never forwards a summarizer key", async () => {
+  const url = "https://test.example";
+  const result_filter = ["web", "query", "summarizer", "faq", "infobox", "locations", "discussions"];
+  const payload = {
+    query: { original: "original", altered: "fixed", hidden: "drop" },
+    summarizer: { type: "summarizer", key: "do-not-return" },
+    faq: { results: [null, { question: "why", answer: "ok", url }, { url: "file:///bad" }] },
+    infobox: { results: [{ name: "about", url: url + "/about" }] },
+    locations: { results: [{ name: "museum", url: "https://example.com/" + "x".repeat(2100) }] },
+    discussions: { results: Array.from({ length: 8 }, () => ({ title: "topic" })) },
+  };
+  const batch = await createBraveSearchProvider().search({ query: "q", maxResults: 10, options: { result_filter } },
+    makeContext(() => Promise.resolve(jsonResponse(payload)), { BRAVE_API_KEY: "brave-secret" }));
+  expect(batch.items).toEqual([
+    { title: "why", url, snippet: "ok" }, { title: "about", url: url + "/about", snippet: "" },
+  ]);
+  expect(batch.extras).toMatchObject({
+    query: { original: "original", altered: "fixed" }, summarizer: { type: "summarizer" },
+    locations: [{ name: "museum" }], faq: [{ question: "why", answer: "ok", url }],
+  });
+  expect(batch.extras?.["discussions"]).toHaveLength(5);
+  expect(JSON.stringify(batch.extras)).not.toContain("do-not-return");
+});
+
+it("maps SearXNG lists and exposes only useful diagnostics", async () => {
+  const provider = createSearxngSearchProvider();
+  const url = "https://test.example";
+  const mock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({
+    results: [{ url, engine: "a", engines: ["a", 2], category: "general" }],
+    unresponsive_engines: [["b", "timeout"], ["c"]], answers: ["yes"], corrections: [],
+    suggestions: ["related"], infoboxes: [{ infobox: "Name", content: "info", hidden: 1 }],
+  })));
+  const options = { categories: ["news", "general"], engines: ["google news"], language: "zh-CN",
+    pageno: 2, safesearch: 0 };
+  const batch = await provider.search({ query: "q", maxResults: 1, freshness: "year", options },
+    makeContext(mock, { SEARXNG_BASE_URL: "https://test.example" }));
+  expect(Object.fromEntries(new URL(readRequestUrl(required(mock.mock.calls[0])[0])).searchParams))
+    .toMatchObject({ categories: "news,general", engines: "google news", language: "zh-CN",
+      pageno: "2", safesearch: "0", time_range: "year" });
+  expect(batch.extras).toEqual({
+    items: [{ url, engine: "a", engines: ["a"], category: "general" }],
+    unresponsive_engines: [["b", "timeout"]], answers: ["yes"], suggestions: ["related"],
+    infoboxes: [{ infobox: "Name", content: "info" }],
+  });
+  for (const invalid of [{ engines: ["x,y"] }, { categories: ["a\0"] }, { pageno: 0 }, { safesearch: 3 }, { raw: 1 }]) {
+    expect(provider.optionsSchema?.safeParse(invalid).success).toBe(false);
+  }
+});
+
 afterEach(async () => {
   while (activeHarnesses.length > 0) {
     const harness = activeHarnesses.pop();
@@ -99,7 +209,7 @@ afterEach(async () => {
 });
 
 describe("MCP tools/list and providers_status contracts", () => {
-  it("exposes exa, tavily, and deepseek schemas and matching capabilities", async () => {
+  it("exposes search schemas and matching capabilities", async () => {
     const fetchMock = vi.fn<FetchLike>();
     const client = await connectDefaultMcp(
       {
@@ -121,7 +231,8 @@ describe("MCP tools/list and providers_status contracts", () => {
       string,
       Record<string, unknown>
     > | undefined;
-    expect(Object.keys(optionNamespaces ?? {}).sort()).toEqual(["deepseek", "exa", "tavily"]);
+    expect(Object.keys(optionNamespaces ?? {}).sort()).toEqual(["brave", "deepseek", "exa", "searxng", "tavily"]);
+    expect(optionNamespaces?.["exa"]?.["properties"]).toMatchObject({ output_schema: { type: "object" } });
 
     const exaSchemaKeys = Object.keys(
       (optionNamespaces?.["exa"]?.["properties"] as Record<string, unknown> | undefined) ?? {},
@@ -139,6 +250,7 @@ describe("MCP tools/list and providers_status contracts", () => {
       "highlights",
       "highlights_max_chars",
       "max_age_hours",
+      "output_schema",
       "summary",
       "text",
       "type",
@@ -157,7 +269,7 @@ describe("MCP tools/list and providers_status contracts", () => {
       "start_date",
       "topic",
     ]);
-    expect(deepseekSchemaKeys).toEqual(["localization", "need_content", "ori_question"]);
+    expect(deepseekSchemaKeys).toEqual(["before_date", "lang", "localization", "need_content", "ori_question"]);
 
     const startDateProp = (
       optionNamespaces?.["tavily"]?.["properties"] as Record<string, Record<string, unknown>> | undefined
@@ -177,6 +289,7 @@ describe("MCP tools/list and providers_status contracts", () => {
     expect(exaStatus?.capabilities?.extras).toEqual([
       "request_id",
       "search_time_ms",
+      "resolved_search_type",
       "output",
       "items",
     ]);
@@ -189,18 +302,47 @@ describe("MCP tools/list and providers_status contracts", () => {
       "follow_up_questions",
       "images",
       "items",
+      "usage",
+      "request_id",
+      "auto_parameters",
     ]);
     expect(tavilyStatus?.capabilities?.defaults).toEqual(["search_depth:basic"]);
 
     expect([...(deepseekStatus?.capabilities?.options ?? [])].sort()).toEqual(deepseekSchemaKeys);
     expect(deepseekStatus?.capabilities?.extras).toEqual(["items"]);
-    expect(deepseekStatus?.capabilities?.defaults).toEqual(["summary"]);
+    expect(deepseekStatus?.capabilities?.defaults).toEqual(["summary", "authority", "site_name", "site_icon"]);
+    for (const id of ["brave", "searxng"]) {
+      const status = statusRes.payload.providers.find((entry) => entry.id === id);
+      expect(status?.capabilities?.options).toEqual(Object.keys(optionNamespaces?.[id]?.["properties"] ?? {}));
+      expect(status?.capabilities?.extras).toContain("items");
+    }
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
 describe("exa thick search adapter", () => {
+  it("maps bounded synthesis schemas, slow modes and structured responses", async () => {
+    const provider = createExaSearchProvider();
+    const mock = vi.fn<FetchLike>(() => Promise.resolve(jsonResponse({
+      results: [], resolvedSearchType: "deep", output: { content: { answer: "ok", tags: ["exa-key"], hidden: "drop" } },
+    })));
+    const ctx = makeContext(mock, { EXA_API_KEY: "exa-key" });
+    const schema = { type: "object", properties: {
+      answer: { type: "string" }, tags: { type: "array", items: { type: "string" } },
+    } };
+    const input = { query: "q", maxResults: 1, options: { output_schema: schema, type: "deep" } };
+    const batch = await provider.search(input, ctx);
+    expect(readJsonBody(mock.mock.calls[0]?.[1])).toMatchObject({ outputSchema: schema });
+    expect(batch.extras).toEqual({ resolved_search_type: "deep", output: { content: { answer: "ok", tags: ["[REDACTED]"] } } });
+    for (const type of ["deep", "deep-lite"]) {
+      expect(provider.resolvePolicy?.({ ...input, options: { type } }, ctx.config).timeoutMs).toBeGreaterThan(10_000);
+    }
+    for (const output_schema of [[], { constructor: 0 }, { x: "字".repeat(3000) }]) {
+      expect(provider.optionsSchema?.safeParse({ output_schema }).success).toBe(false);
+    }
+  });
+
   it("uses balanced default profile (highlights only) and omits empty extras", async () => {
     const fetchMock = vi.fn<FetchLike>(() =>
       Promise.resolve(
@@ -270,7 +412,7 @@ describe("exa thick search adapter", () => {
               author: "Alice",
               summary: "M".repeat(1200),
               highlights: ["H".repeat(600), "   ", 123],
-              text: "T".repeat(2500),
+              text: "T".repeat(33_000),
             },
             {
               title: "Text Gated Out",
@@ -361,7 +503,7 @@ describe("exa thick search adapter", () => {
     expect((extraItems[0]?.["summary"] as string).length).toBe(1000);
     expect(extraItems[0]?.["highlights"]).toHaveLength(1);
     expect(((extraItems[0]?.["highlights"] as string[])[0] ?? "").length).toBe(500);
-    expect((extraItems[0]?.["text"] as string).length).toBe(2000);
+    expect((extraItems[0]?.["text"] as string).length).toBe(32_000);
 
     // Text field is omitted from extras when options.text is not true
     const noTextBatch = await provider.search(
@@ -460,7 +602,7 @@ describe("exa thick search adapter", () => {
               author: straddle(200),
               summary: straddle(1000),
               highlights: [straddle(500)],
-              text: straddle(2000),
+              text: straddle(32_000),
             },
           ],
         }),
@@ -547,7 +689,7 @@ describe("tavily thick search adapter", () => {
               title: "T1",
               url: "https://example.com/1",
               content: "c1",
-              raw_content: "R".repeat(2500),
+              raw_content: "R".repeat(33_000),
               favicon: "https://example.com/fav.ico",
             },
             {
@@ -618,7 +760,7 @@ describe("tavily thick search adapter", () => {
     expect(extras["items"]).toEqual([
       {
         url: "https://example.com/1",
-        raw_content: `${"R".repeat(1997)}...`,
+        raw_content: `${"R".repeat(31_997)}...`,
         favicon: "https://example.com/fav.ico",
       },
     ]);
@@ -669,7 +811,7 @@ describe("tavily thick search adapter", () => {
               title: "Tavily Secret",
               url: "https://example.com/tv-secret",
               content: "snippet",
-              raw_content: straddle(2000),
+              raw_content: straddle(32_000),
             },
           ],
         }),
@@ -713,7 +855,7 @@ describe("deepseek thick search adapter", () => {
               snippet: "short snippet",
               summary: "S".repeat(1200),
               rerank_score: 0.94,
-              content: "C".repeat(2500),
+              content: "C".repeat(33_000),
             },
             {
               title: "DS Bare",
@@ -771,7 +913,7 @@ describe("deepseek thick search adapter", () => {
           url: "https://ds.example.com/1",
           rerank_score: 0.94,
           summary: `${"S".repeat(997)}...`,
-          content: `${"C".repeat(1997)}...`,
+          content: `${"C".repeat(31_997)}...`,
         },
       ],
     });
@@ -794,7 +936,7 @@ describe("deepseek thick search adapter", () => {
               url: "https://ds.example.com/secret",
               snippet: "snippet",
               summary: straddle(1000),
-              content: straddle(2000),
+              content: straddle(32_000),
             },
           ],
         }),
@@ -853,7 +995,7 @@ describe("deepseek thick search adapter", () => {
     expect(res.payload.results[0]?.title).toBe("Model Context Protocol");
     expect(res.payload.results[0]?.url).toBe("https://ds.example.com/with-site-name");
     expect(res.payload.provider_extras?.["deepseek"]).toEqual({
-      items: [{ url: "https://ds.example.com/with-site-name", summary: "kept summary" }],
+      items: [{ url: "https://ds.example.com/with-site-name", site_name: "Model Context Protocol", summary: "kept summary" }],
     });
 
     const onlyEmptyFetch = vi.fn<FetchLike>(() =>
@@ -892,6 +1034,27 @@ describe("deepseek thick search adapter", () => {
 });
 
 describe("MCP end-to-end routing, redaction, and guardrails", () => {
+  it.each([
+    ["exa", "text", "text", true],
+    ["tavily", "include_raw_content", "raw_content", "text"],
+    ["deepseek", "need_content", "content", true],
+  ] as const)("budgets explicit %s text through MCP", async (id, flag, field, option) => {
+    const secret = "hidden-token-over-the-limit";
+    const results = [1, 2, 3].map((n) => ({
+      title: "ok", url: "https://example.org/" + String(n), [field]: "x".repeat(31_990) + secret,
+    }));
+    const client = await connectDefaultMcp({ [id.toUpperCase() + "_API_KEY"]: secret },
+      () => Promise.resolve(jsonResponse({ results })));
+    const response = parseToolJson(await client.callTool({
+      name: "web_search", arguments: { query: "q", provider_options: { [id]: { [flag]: option } } },
+    })) as ParsedResult<{ provider_extras: Record<string, unknown> }>;
+    const serialized = JSON.stringify(response.payload.provider_extras[id]);
+    expect(Buffer.byteLength(serialized)).toBeGreaterThan(16_384);
+    expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(65_536);
+    expect(serialized).not.toContain("hidden-");
+    expect(serialized).toContain("extras_truncated");
+  });
+
   it("promotes tavily ahead of exa on implicit provider_options and redacts secrets in provider_extras", async () => {
     const tavilySecret = "tvly-super-secret-value";
     const exaSecret = "exa-super-secret-value";

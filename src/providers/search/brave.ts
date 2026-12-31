@@ -1,6 +1,7 @@
 /**
  * Brave Web Search API 适配器。
  */
+import { z } from "zod";
 import { ProviderError } from "../../core/errors.js";
 import {
   assertHttpOk,
@@ -18,9 +19,58 @@ import type {
   SearchProvider,
 } from "../../core/types.js";
 import { parseHttpUrl } from "../../core/url.js";
-import { appendDomainOperators, clampInt, normalizeFreshness } from "./shared.js";
+import {
+  appendDomainOperators, clampInt, extraFields, extraStrings,
+  normalizeFreshness, readExtraUrl, setSearchParams,
+} from "./shared.js";
 
 const BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
+
+const FILTERS = ["discussions", "faq", "infobox", "news", "query", "summarizer", "videos", "web", "locations"] as const;
+const BRAVE_OPTIONS = z.strictObject({
+  country: z.string().regex(/^[a-zA-Z]{2}$/).optional(),
+  search_lang: z.string().regex(/^[a-z]{2,3}(?:-[a-z]{2,4})?$/).optional(),
+  ui_lang: z.string().regex(/^[a-z]{2}-[A-Z]{2}$/).optional(),
+  safesearch: z.enum(["off", "moderate", "strict"]).optional(),
+  extra_snippets: z.boolean().optional(),
+  result_filter: z.array(z.enum(FILTERS)).min(1).max(FILTERS.length).optional(),
+});
+
+function readVerticals(
+  payload: Record<string, unknown>,
+  filters: z.infer<typeof BRAVE_OPTIONS>["result_filter"],
+  secrets: readonly string[],
+  items: ProviderSearchItem[],
+  limit: number,
+): Record<string, unknown> {
+  const extras: Record<string, unknown> = {};
+  const fallback = items.length === 0;
+  for (const key of new Set(filters)) {
+    const block = payload[key];
+    if (key === "web" || !isPlainObject(block)) continue;
+    if (key === "query" || key === "summarizer") {
+      const fields = extraFields(block, key === "query" ? ["original", "altered"] : ["type", "title", "summary"], secrets);
+      if (Object.keys(fields).length) extras[key] = fields;
+      continue;
+    }
+    const rows: Record<string, string>[] = [];
+    if (!Array.isArray(block["results"])) continue;
+    for (const entry of block["results"]) {
+      if (!isPlainObject(entry)) continue;
+      const fields = extraFields(entry, ["title", "description", "question", "answer", "name", "long_desc"], secrets);
+      const url = readExtraUrl(entry["url"], secrets);
+      if (url) fields["url"] = url;
+      const title = fields["title"] ?? fields["question"] ?? fields["name"];
+      if (fallback && url && title && items.length < limit) {
+        items.push({ title, url, snippet: fields["description"] ?? fields["answer"] ?? "" });
+      }
+      if (Object.keys(fields).length) rows.push(fields);
+      if (rows.length >= Math.min(limit, 5)) break;
+    }
+    if (rows.length) extras[key] = rows;
+  }
+  return extras;
+}
 
 const BRAVE_FRESHNESS_MAP: Readonly<Record<Freshness, string>> = {
   day: "pd",
@@ -35,6 +85,12 @@ export function createBraveSearchProvider(): SearchProvider {
     kind: "search",
     costTier: "free_key",
     defaultRateLimitQps: 1,
+    optionsSchema: BRAVE_OPTIONS,
+    capabilities: {
+      options: Object.keys(BRAVE_OPTIONS.shape),
+      extras: ["items", ...FILTERS.filter((key) => key !== "web")],
+      defaults: ["extra_snippets"],
+    },
     isConfigured(config: SearchMeshConfig): boolean {
       return Boolean(config.braveApiKey?.trim());
     },
@@ -52,6 +108,8 @@ export function createBraveSearchProvider(): SearchProvider {
       );
       endpoint.searchParams.set("count", String(limit));
 
+      const options = BRAVE_OPTIONS.parse(input.options ?? {});
+      setSearchParams(endpoint, options);
       const normalizedFreshness = normalizeFreshness(input.freshness);
       if (normalizedFreshness !== undefined) {
         endpoint.searchParams.set("freshness", BRAVE_FRESHNESS_MAP[normalizedFreshness]);
@@ -74,22 +132,17 @@ export function createBraveSearchProvider(): SearchProvider {
 
       // Brave 无网页结果时会省略 web 或 web.results。
       const rawWeb = payload["web"];
-      if (rawWeb === undefined) {
-        return { items: [] };
-      }
-      if (!isPlainObject(rawWeb)) {
+      if (rawWeb !== undefined && !isPlainObject(rawWeb)) {
         throw new ProviderError("invalid_response", "brave returned invalid search payload");
       }
 
-      const rawResults = rawWeb["results"];
-      if (rawResults === undefined) {
-        return { items: [] };
-      }
+      const rawResults = rawWeb?.["results"] === undefined ? [] : rawWeb["results"];
       if (!Array.isArray(rawResults)) {
         throw new ProviderError("invalid_response", "brave returned invalid search payload");
       }
 
       const items: ProviderSearchItem[] = [];
+      const itemExtras: Record<string, unknown>[] = [];
       for (const rawItem of rawResults) {
         if (!isPlainObject(rawItem)) {
           continue;
@@ -111,12 +164,16 @@ export function createBraveSearchProvider(): SearchProvider {
         }
 
         items.push(item);
+        const snippets = extraStrings(rawItem["extra_snippets"], ctx.config.secrets, 500);
+        if (snippets.length) itemExtras.push({ url, extra_snippets: snippets });
         if (items.length >= limit) {
           break;
         }
       }
 
-      return { items };
+      const extras = readVerticals(payload, options.result_filter, ctx.config.secrets, items, limit);
+      if (itemExtras.length) extras["items"] = itemExtras;
+      return Object.keys(extras).length ? { items, extras } : { items };
     },
   };
 }

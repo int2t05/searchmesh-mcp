@@ -86,11 +86,15 @@
 
 | 能力 / Provider | 默认平衡档 | 支持的 `provider_options.<id>` | 返回的 `provider_extras.<id>` |
 | --- | --- | --- | --- |
-| Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date` | `request_id`、`search_time_ms`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
-| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`items`（按需 `raw_content`、`favicon`） |
-| Search · `deepseek` | `summary` | `ori_question`、`localization`、`need_content` | `items`（`rerank_score`、`summary`，按需 `content`） |
+| Search · `exa` | `highlights` | `type`、`category`、`highlights`、`highlights_max_chars`、`summary`、`text`、`max_age_hours`、`end_published_date`、`output_schema` | `request_id`、`search_time_ms`、`resolved_search_type`、`output`、`items`（`author`、`summary`、`highlights`，按需 `text`） |
+| Search · `tavily` | `search_depth:basic` | `search_depth`、`topic`、`chunks_per_source`、`include_answer`、`include_raw_content`、`include_images`、`include_image_descriptions`、`include_favicon`、`start_date`、`end_date`、`country`、`auto_parameters` | `answer`、`response_time`、`follow_up_questions`、`images`、`usage.credits`、`request_id`、`auto_parameters`、`items`（`images`，按需 `raw_content`、`favicon`） |
+| Search · `deepseek` | 摘要与站点可信度 | `ori_question`、`localization`、`need_content`、`before_date`、`lang` | `items`（`rerank_score`、`authority`、`site_name`、`site_icon`、`summary`，按需 `content`） |
+| Search · `brave` | 上游返回的 `extra_snippets` | `country`、`search_lang`、`ui_lang`、`safesearch`、`extra_snippets`、`result_filter` | `items`（`extra_snippets`）及显式筛选的垂直结果摘要 |
+| Search · `searxng` | 来源与诊断 | `categories`、`engines`、`language`、`safesearch`（0–2）、`pageno`（1–100） | `items`（`engine`、`engines`、`category`）、`unresponsive_engines`、`answers`、`infoboxes`、`suggestions`、`corrections` |
 
-Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段。
+- `exa` 的 `deep` 和 `deep-lite` 申请 120 秒超时。显式启用 `exa.text`、`tavily.include_raw_content` 或 `deepseek.need_content` 时单源扩展上限为 64 KiB，单条正文最多 32,000 字符。
+- `brave.result_filter`、`searxng.categories` 与 `searxng.engines` 接受字符串数组。Brave 的 `summarizer` 筛选取决于上游版本，扩展不回传其密钥。无网页命中时可从指定垂直结果提取带标题和链接的条目。DeepSeek 的 `before_date` 用 `YYYY-MM-DD`，`lang` 用逗号分隔双字母代码（如 `zh,en`）。
+- `duckduckgo` 无额外选项或扩展字段。
 
 | 能力 / Provider | 默认平衡档 | 支持的 `provider_options.<id>` | 返回的 `provider_extras.<id>` |
 | --- | --- | --- | --- |
