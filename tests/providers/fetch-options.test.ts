@@ -636,6 +636,16 @@ describe("Jina fetch options and extras", () => {
     expect("extras" in emptyExtras).toBe(false);
   });
 
+  it("proxy_country 只接受已分配的 ISO 国家码和代理模式", () => {
+    const schema = required(getProvider("jina").optionsSchema);
+    for (const proxy_country of ["US", "cn", "gB", "AX", "auto", "none"]) {
+      expect(schema.parse({ proxy_country })).toEqual({ proxy_country });
+    }
+    for (const proxy_country of ["ZZ", "AA", "UK", "eu", "XK", "SU", "ıT"]) {
+      expect(schema.safeParse({ proxy_country }).success).toBe(false);
+    }
+  });
+
   it("拒绝 screenshot/pageshot、未知键以及选择器中的 CR/LF/NUL 注入", () => {
     const schema = getProvider("jina").optionsSchema;
     expect(schema).toBeDefined();

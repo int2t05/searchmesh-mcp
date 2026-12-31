@@ -68,7 +68,7 @@ Search 中的 `brave`、`searxng`、`duckduckgo` 无额外选项或扩展字段�
 
 Firecrawl 的 `timeout` 为 1000–120000 毫秒，显式设置时 `wait_for` 不得超过它的一半。正值 `wait_for` 为本地超时额外预留 15 秒渲染时间。`json` 接受可选 `prompt`（1–4000 字符）与受限 `schema`，会请求上游结构化抽取。`branding`、`images` 与 `links_with_text` 为布尔开关，后者启用 `links.includeText`。结构化结果每项最多 6 层、256 个节点，品牌只取配色、字体、排版、间距与组件。图片和链接各限 50 项 HTTP(S) URL。
 
-Jina 的 `token_budget` 为正整数，`proxy_country` 限两位英文字母、`auto` 或 `none`，使用 `X-Proxy`。`with_iframe` 和 `with_shadow_dom` 仅在为真时发送。`timeout` 按秒传给上游，本地提示最多 120 秒。两渠道仅显式请求 HTML（含 Firecrawl `rawHtml`）时启用 64 KiB 预算，每个 HTML 字段最多 32000 字符。
+Jina 的 `token_budget` 为正整数，`proxy_country` 限 ISO 3166-1 已正式分配的两位国家或地区码（大小写均可）、`auto` 或 `none`，使用 `X-Proxy`。`with_iframe` 和 `with_shadow_dom` 仅在为真时发送。`timeout` 按秒传给上游，本地提示最多 120 秒。两渠道仅显式请求 HTML（含 Firecrawl `rawHtml`）时启用 64 KiB 预算，每个 HTML 字段最多 32000 字符。
 
 Fetch 中的 `deepseek`（上游接口仅接受 `{ url }` 并返回 `{ title, content }`）不声明 `provider_options`、`capabilities` 或 `provider_extras`。
 
