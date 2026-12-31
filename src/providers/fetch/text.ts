@@ -2,7 +2,7 @@
  * Fetch 正文空白标准化、Markdown 转纯文本工具与共享扩展字段上限。
  */
 
-export const MAX_HTML_EXTRA_CHARS = 4_000;
+export const MAX_HTML_EXTRA_CHARS = 32_000;
 
 export function normalizeWhitespace(text: string): string {
   return text

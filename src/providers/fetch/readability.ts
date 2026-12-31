@@ -4,13 +4,14 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
-import { ProviderError } from "../../core/errors.js";
+import { ProviderError, redactAndTruncate } from "../../core/errors.js";
 import { assertHtmlParseLength, assertHttpOk, readResponseTextWithLimit } from "../../core/http.js";
 import { DEFAULT_USER_AGENT } from "../../core/meta.js";
 import { ssrfSafeFetch } from "../../core/ssrf.js";
 import type {
   DnsLookupFn,
   FetchProvider,
+  ProviderCapabilities,
   ProviderContext,
   ProviderFetchInput,
   ProviderFetchResult,
@@ -63,6 +64,11 @@ export class ReadabilityFetchProvider implements FetchProvider {
   readonly kind = "fetch" as const;
   readonly costTier = "free_keyless" as const;
   readonly defaultRateLimitQps = 2;
+
+  readonly capabilities: ProviderCapabilities = {
+    extras: ["byline", "site_name", "excerpt", "lang", "published_time"],
+    defaults: ["metadata"],
+  };
 
   private readonly lookup: DnsLookupFn | undefined;
 
@@ -129,7 +135,21 @@ export class ReadabilityFetchProvider implements FetchProvider {
             )
           : normalizeWhitespace(article?.textContent ?? extractFallbackBodyText(fallbackDoc));
 
-      return { url: input.url, finalUrl, title, content };
+      const result: ProviderFetchResult = { url: input.url, finalUrl, title, content };
+      const extras: Record<string, string> = {};
+      for (const [key, value, limit] of [
+        ["byline", article?.byline, 500],
+        ["site_name", article?.siteName, 500],
+        ["excerpt", article?.excerpt, 500],
+        ["lang", article?.lang, 64],
+        ["published_time", article?.publishedTime, 64],
+      ] as const) {
+        if (typeof value !== "string") continue;
+        const text = redactAndTruncate(value, limit, ctx.config.secrets);
+        if (text !== undefined) extras[key] = text;
+      }
+      if (Object.keys(extras).length) result.extras = extras;
+      return result;
     } catch (err) {
       const detail = err instanceof Error ? err.message : "HTML parse failure";
       throw new ProviderError("invalid_response", `Failed to parse HTML content: ${detail}`);

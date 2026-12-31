@@ -11,7 +11,9 @@ import {
   readString,
 } from "../../core/http.js";
 import { DEFAULT_USER_AGENT } from "../../core/meta.js";
+import { MAX_PROVIDER_EXTRAS_BYTES, MAX_PROVIDER_TIMEOUT_MS } from "../../core/types.js";
 import type {
+  ProviderPolicy,
   FetchProvider,
   ProviderCapabilities,
   ProviderContext,
@@ -30,6 +32,20 @@ const HEADER_UNSAFE_PATTERN = /[\r\n\0]/;
 const JINA_RETURN_FORMATS = ["markdown", "text", "html"] as const;
 const JINA_ENGINES = ["direct", "browser", "cf-browser-rendering", "readerlm-v2"] as const;
 const JINA_RETAIN_IMAGES = ["all", "none", "alt"] as const;
+
+// ISO 3166-1 alpha-2 正式分配表。Intl.DisplayNames 还会识别地区组和保留码。
+const ISO_COUNTRY_CODES = new Set(`AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ
+BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ
+CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ
+DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR
+GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY
+HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP
+KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY
+MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ
+NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY
+QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ
+TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ
+VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW`.split(/\s+/));
 
 function headerSafeString(minLen: number, maxLen: number) {
   // 在 trim 前拦截 CR/LF/NUL，防止首尾换行绕过并导致 HTTP 请求头注入。
@@ -57,6 +73,13 @@ const JINA_FETCH_OPTIONS_SCHEMA = z
     cache_tolerance: z.number().int().min(0).max(86_400).optional(),
     no_cache: z.boolean().optional(),
     timeout: z.number().int().min(1).max(180).optional(),
+    token_budget: z.number().int().positive().optional(),
+    proxy_country: z.string().regex(/^(?:auto|none|[a-zA-Z]{2})$/).refine(
+      (value) => value === "auto" || value === "none" || ISO_COUNTRY_CODES.has(value.toUpperCase()),
+      "Expected an assigned ISO 3166-1 alpha-2 code, auto or none",
+    ).optional(),
+    with_iframe: z.boolean().optional(),
+    with_shadow_dom: z.boolean().optional(),
   })
   .strict();
 
@@ -98,6 +121,11 @@ function applyOptionHeaders(headers: Record<string, string>, opts: JinaFetchOpti
   if (opts.no_cache === true) {
     headers["X-No-Cache"] = "true";
   }
+  if (opts.token_budget !== undefined) headers["X-Token-Budget"] = String(opts.token_budget);
+  if (opts.proxy_country !== undefined) headers["X-Proxy"] = opts.proxy_country;
+  // 上游把非空字符串（包括 "false"）视为启用。
+  if (opts.with_iframe) headers["X-With-Iframe"] = "true";
+  if (opts.with_shadow_dom) headers["X-With-Shadow-Dom"] = "true";
   if (opts.timeout !== undefined) {
     headers["X-Timeout"] = String(opts.timeout);
   }
@@ -156,6 +184,16 @@ export class JinaFetchProvider implements FetchProvider {
 
   isConfigured(_config: SearchMeshConfig): boolean {
     return true;
+  }
+
+  resolvePolicy(input: ProviderFetchInput): ProviderPolicy {
+    const opts = JINA_FETCH_OPTIONS_SCHEMA.parse(input.options ?? {});
+    return {
+      ...(opts.timeout !== undefined && {
+        timeoutMs: Math.min(opts.timeout * 1000, MAX_PROVIDER_TIMEOUT_MS),
+      }),
+      ...(opts.return_format === "html" && { maxExtrasBytes: MAX_PROVIDER_EXTRAS_BYTES }),
+    };
   }
 
   async fetch(input: ProviderFetchInput, ctx: ProviderContext): Promise<ProviderFetchResult> {
