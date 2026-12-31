@@ -12,7 +12,7 @@ import { EXCLUDED_EXACT_PATHS } from "./excluded-paths.mjs";
 
 export { EXCLUDED_EXACT_PATHS };
 export const REVIEW_COMMENT_MARKER = "<!-- searchmesh-ci-llm-review -->";
-// 按维护者要求放宽默认上限；超大 diff 可能先触及模型上下文窗口或 120s 超时（仍 fail-closed），需要收紧时经 LLM_REVIEW_MAX_DIFF_CHARS 下调。
+// 默认放宽至 1M 字符；超大 diff 可能先触及模型上下文窗口或 DEFAULT_TIMEOUT_MS 超时（仍 fail-closed），需收紧时经 LLM_REVIEW_MAX_DIFF_CHARS 下调。
 export const DEFAULT_MAX_DIFF_CHARS = 1_000_000;
 export const DEFAULT_TIMEOUT_MS = 120000;
 const DEFAULT_GITHUB_TIMEOUT_MS = 30000;

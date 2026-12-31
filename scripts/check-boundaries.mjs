@@ -67,6 +67,10 @@ function selfTest() {
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = (0, s)'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = s.foo; export { leak }'],
     ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; const leak = { s }; export { leak }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = { [s]: 1 }'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = cond ? s : other'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = cond && s'],
+    ["adapter", "providers/fetch/readability.ts", 'import { ssrfSafeFetch as s } from "../../core/ssrf.js"; export const leak = s ?? other'],
     ["env", "server.ts", "process.env"],
     ["env", "core/proxy.ts", 'process["env"]'],
     ["env", "core/proxy.ts", 'process["en" + "v"]'],
@@ -277,7 +281,7 @@ function collectGuardedLocals(ast, from, guarded) {
       }
     }
   }
-  // 追踪顶层派生值别名（如 const leak = s.foo 或 const leak = { s }），防止两步变量绑定绕过再导出检查。
+  // 追踪顶层派生值别名（如 const leak = s.foo 或 const leak = { s }，任意深度不动点），防止变量绑定绕过再导出检查。
   let changed = true;
   while (changed) {
     changed = false;
@@ -306,7 +310,12 @@ function exprContainsGuardedLocal(expr, locals) {
   if (ts.isObjectLiteralExpression(unwrapped)) {
     return unwrapped.properties.some((prop) => {
       if (ts.isShorthandPropertyAssignment(prop)) return locals.has(prop.name.text);
-      if (ts.isPropertyAssignment(prop)) return exprContainsGuardedLocal(prop.initializer, locals);
+      if (ts.isPropertyAssignment(prop)) {
+        const computedHit =
+          ts.isComputedPropertyName(prop.name) &&
+          exprContainsGuardedLocal(prop.name.expression, locals);
+        return computedHit || exprContainsGuardedLocal(prop.initializer, locals);
+      }
       if (ts.isSpreadAssignment(prop)) return exprContainsGuardedLocal(prop.expression, locals);
       return false;
     });
@@ -327,11 +336,27 @@ function exprContainsGuardedLocal(expr, locals) {
       exprContainsGuardedLocal(unwrapped.argumentExpression, locals)
     );
   }
-  if (
-    ts.isBinaryExpression(unwrapped) &&
-    unwrapped.operatorToken.kind === ts.SyntaxKind.CommaToken
-  ) {
-    return exprContainsGuardedLocal(unwrapped.right, locals);
+  if (ts.isConditionalExpression(unwrapped)) {
+    return (
+      exprContainsGuardedLocal(unwrapped.whenTrue, locals) ||
+      exprContainsGuardedLocal(unwrapped.whenFalse, locals)
+    );
+  }
+  if (ts.isBinaryExpression(unwrapped)) {
+    const kind = unwrapped.operatorToken.kind;
+    if (kind === ts.SyntaxKind.CommaToken) {
+      return exprContainsGuardedLocal(unwrapped.right, locals);
+    }
+    if (
+      kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+      kind === ts.SyntaxKind.BarBarToken ||
+      kind === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      return (
+        exprContainsGuardedLocal(unwrapped.left, locals) ||
+        exprContainsGuardedLocal(unwrapped.right, locals)
+      );
+    }
   }
   if (ts.isTemplateExpression(unwrapped)) {
     return unwrapped.templateSpans.some((span) => exprContainsGuardedLocal(span.expression, locals));

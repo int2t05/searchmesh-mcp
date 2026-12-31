@@ -220,6 +220,44 @@ function extractSection(markdown, headingPrefix) {
   return lines.slice(start + 1, end).join("\n");
 }
 
+/**
+ * 按未转义竖线切分 GFM 表格行，保留 `\|` 字面量且兼容省略尾竖线。
+ * @param {string} line
+ */
+function splitMarkdownTableRow(line) {
+  /** @type {string[]} */
+  const cells = [];
+  let current = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < line.length) {
+      current += ch + line[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+
+  if (line.startsWith("|")) {
+    cells.shift();
+  }
+  // 仅当末尾存在未转义分隔符 `|` 时裁掉其右侧空尾项。
+  let trailingBackslashes = 0;
+  for (let i = line.length - 2; i >= 0 && line[i] === "\\"; i -= 1) {
+    trailingBackslashes += 1;
+  }
+  if (line.endsWith("|") && trailingBackslashes % 2 === 0) {
+    cells.pop();
+  }
+  return cells;
+}
+
 /** @param {string} sectionMarkdown */
 function readMarkdownTableRows(sectionMarkdown) {
   /** @type {string[][]} */
@@ -234,10 +272,7 @@ function readMarkdownTableRows(sectionMarkdown) {
       if (seenSeparator) break;
       continue;
     }
-    const cells = line
-      .split("|")
-      .slice(1, -1)
-      .map((cell) => cell.trim());
+    const cells = splitMarkdownTableRow(line);
     if (cells.length === 0) continue;
     if (!seenHeader) {
       seenHeader = true;
@@ -281,12 +316,12 @@ function extractFirstColumnCodeTokens(sectionMarkdown, tokenPattern) {
 function diffSets(label, leftName, leftSet, rightName, rightSet, errors) {
   for (const item of leftSet) {
     if (!rightSet.has(item)) {
-      errors.push(`${label}: present in ${leftName} but missing in ${rightName}: "${item}"`);
+      errors.push(`${label}: ${leftName} 中存在但 ${rightName} 中缺失 "${item}"`);
     }
   }
   for (const item of rightSet) {
     if (!leftSet.has(item)) {
-      errors.push(`${label}: present in ${rightName} but missing in ${leftName}: "${item}"`);
+      errors.push(`${label}: ${rightName} 中存在但 ${leftName} 中缺失 "${item}"`);
     }
   }
 }
@@ -317,24 +352,73 @@ function unwrapBoundCallee(node) {
 }
 
 /** @param {ts.Node} node */
+function unwrapBoundChain(node) {
+  let cur = ts.skipOuterExpressions(node);
+  for (;;) {
+    const next = unwrapBoundCallee(cur);
+    if (next === null) return cur;
+    cur = ts.skipOuterExpressions(next);
+  }
+}
+
+/** @param {ts.Node} node */
 function unwrapEachCall(node) {
   const unwrapped = ts.skipOuterExpressions(node);
   let inner = null;
   if (ts.isCallExpression(unwrapped)) {
-    const expr = ts.skipOuterExpressions(unwrapped.expression);
-    inner = getMemberAccess(unwrapBoundCallee(expr) ?? expr);
+    inner = getMemberAccess(unwrapBoundChain(unwrapped.expression));
   } else if (ts.isTaggedTemplateExpression(unwrapped)) {
-    inner = getMemberAccess(unwrapped.tag);
+    inner = getMemberAccess(unwrapBoundChain(unwrapped.tag));
   }
   while (inner !== null) {
     if (inner.name === "each") return inner;
     if (inner.name === "call" || inner.name === "apply" || inner.name === "bind") {
-      inner = getMemberAccess(inner.target);
+      inner = getMemberAccess(unwrapBoundChain(inner.target));
       continue;
     }
     break;
   }
   return null;
+}
+
+/**
+ * 提取测试调用中实际传入目标函数的候选实参，跳过 call/bind/apply 的 thisArg 层。
+ * @param {ts.Expression} callee
+ * @param {ts.NodeArray<ts.Expression>} args
+ * @returns {ts.Expression[]}
+ */
+function extractTestOptionArgs(callee, args) {
+  const member = getMemberAccess(callee);
+  if (member !== null) {
+    if (member.name === "apply") {
+      const inner = getMemberAccess(member.target);
+      if (inner !== null && (inner.name === "call" || inner.name === "bind" || inner.name === "apply")) {
+        const forwarded = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+        return forwarded !== undefined && ts.isArrayLiteralExpression(forwarded)
+          ? [...forwarded.elements.slice(1)]
+          : [];
+      }
+      const applyArgs = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+      return applyArgs !== undefined && ts.isArrayLiteralExpression(applyArgs)
+        ? [...applyArgs.elements]
+        : [];
+    }
+    if (member.name === "call" || member.name === "bind") {
+      const inner = getMemberAccess(member.target);
+      if (inner !== null && (inner.name === "call" || inner.name === "bind")) {
+        return args.slice(2);
+      }
+      return args.slice(1);
+    }
+  }
+  const boundTarget = unwrapBoundCallee(callee);
+  if (boundTarget !== null && getMemberAccess(boundTarget)?.name === "apply") {
+    const applyArgs = args.length >= 2 ? ts.skipOuterExpressions(args[1]) : undefined;
+    return applyArgs !== undefined && ts.isArrayLiteralExpression(applyArgs)
+      ? [...applyArgs.elements]
+      : [];
+  }
+  return [...args];
 }
 
 /** @param {ts.Expression} callee */
@@ -464,23 +548,7 @@ export function checkNoTestSkips(file, code) {
       const skipAccess = ts.isTaggedTemplateExpression(callee) ? null : findTestSkipAccess(callee);
       reportTestSkipAccess(violations, source, normFile, node, skipAccess);
       if (isOptionTestCallee(callee)) {
-        const calleeMemberName = getMemberAccess(callee)?.name;
-        /** @type {ts.Expression[]} */
-        let candidateArgs;
-        if (calleeMemberName === "apply") {
-          const applyArgs =
-            node.arguments.length >= 2 ? ts.skipOuterExpressions(node.arguments[1]) : undefined;
-          candidateArgs =
-            applyArgs !== undefined && ts.isArrayLiteralExpression(applyArgs)
-              ? [...applyArgs.elements]
-              : [];
-        } else if (calleeMemberName === "call" || calleeMemberName === "bind") {
-          // 跳过 call/bind 的首个 thisArg 参数，避免误判非选项对象。
-          candidateArgs = node.arguments.slice(1);
-        } else {
-          candidateArgs = [...node.arguments];
-        }
-        for (const rawArg of candidateArgs) {
+        for (const rawArg of extractTestOptionArgs(callee, node.arguments)) {
           const arg = ts.skipOuterExpressions(rawArg);
           if (!ts.isObjectLiteralExpression(arg)) continue;
           for (const prop of arg.properties) {
@@ -687,6 +755,7 @@ function findTopLevelConstInitializer(source, fileName, constName) {
   );
   for (const stmt of sourceFile.statements) {
     if (!ts.isVariableStatement(stmt)) continue;
+    if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
     for (const decl of stmt.declarationList.declarations) {
       if (
         ts.isIdentifier(decl.name) &&
